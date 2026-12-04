@@ -1,0 +1,344 @@
+import {
+  Check,
+  Coffee,
+  Home,
+  Pencil,
+  RotateCcw,
+  ShoppingBag,
+  ShoppingCart,
+  Trash2,
+  TrendingUp,
+  Wallet,
+  X,
+} from 'lucide-react';
+import { useState, type FormEvent } from 'react';
+import type { BucketType, Transaction } from '../types/budget.ts';
+import { formatINR } from '../utils/budgetEngine.ts';
+
+export type ActivityFilter = 'all' | BucketType;
+
+interface ActivityFeedProps {
+  transactions: readonly Transaction[];
+  activeFilter: ActivityFilter;
+  onChangeFilter: (filter: ActivityFilter) => void;
+  onUpdateTransaction: (updated: Transaction) => void;
+  onDeleteTransaction: (id: string) => void;
+  onResetSampleData: () => void;
+}
+
+const BUCKET_BADGE_STYLE: Record<BucketType, { label: string; classes: string }> = {
+  needs: {
+    label: 'Needs',
+    classes: 'bg-[#351722] text-[#FB7185] border border-[#F43F5E]/20',
+  },
+  wants: {
+    label: 'Wants',
+    classes: 'bg-[#0D2E27] text-[#34D399] border border-[#10B981]/20',
+  },
+  savings: {
+    label: 'Savings',
+    classes: 'bg-[#1D2242] text-[#818CF8] border border-[#6366F1]/25',
+  },
+};
+
+const ICON_CONTAINER_STYLE: Record<BucketType, string> = {
+  needs: 'bg-[#25151E] text-[#FB7185] border border-[#F43F5E]/20',
+  wants: 'bg-[#102722] text-[#34D399] border border-[#10B981]/20',
+  savings: 'bg-[#191D38] text-[#818CF8] border border-[#6366F1]/20',
+};
+
+const MONTHS_SHORT = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+function formatShortDate(isoDate: string): string {
+  const parts = isoDate.split('-');
+  if (parts.length !== 3) return isoDate;
+  const monthIdx = Number(parts[1]) - 1;
+  const day = parts[2].padStart(2, '0');
+  const monthLabel = MONTHS_SHORT[monthIdx] ?? parts[1];
+  return `${day} ${monthLabel}`;
+}
+
+function TransactionIcon({ tx }: { tx: Transaction }) {
+  const haystack = `${tx.title} ${tx.category}`.toLowerCase();
+
+  if (tx.bucket === 'savings') {
+    return <TrendingUp className="h-4 w-4" />;
+  }
+  if (/(rent|housing|electricity|utility|utilities|home|flat)/.test(haystack)) {
+    return <Home className="h-4 w-4" />;
+  }
+  if (/(grocer|milk|commute|household|mart|supermarket)/.test(haystack)) {
+    return <ShoppingCart className="h-4 w-4" />;
+  }
+  if (/(coffee|dinner|lunch|dining|cafe|restaurant|food)/.test(haystack)) {
+    return <Coffee className="h-4 w-4" />;
+  }
+  if (/(sneaker|stream|lifestyle|shop|cloth|subscription)/.test(haystack)) {
+    return <ShoppingBag className="h-4 w-4" />;
+  }
+  return <Wallet className="h-4 w-4" />;
+}
+
+export function ActivityFeed({
+  transactions,
+  activeFilter,
+  onChangeFilter,
+  onUpdateTransaction,
+  onDeleteTransaction,
+  onResetSampleData,
+}: ActivityFeedProps) {
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftTitle, setDraftTitle] = useState('');
+  const [draftAmount, setDraftAmount] = useState('');
+  const [draftCategory, setDraftCategory] = useState('');
+  const [draftBucket, setDraftBucket] = useState<BucketType>('needs');
+  const [draftDate, setDraftDate] = useState('');
+
+  const filteredTransactions =
+    activeFilter === 'all'
+      ? transactions
+      : transactions.filter((tx) => tx.bucket === activeFilter);
+
+  const filterTabs: readonly { value: ActivityFilter; label: string }[] = [
+    { value: 'all', label: `All (${transactions.length})` },
+    { value: 'needs', label: 'Needs' },
+    { value: 'wants', label: 'Wants' },
+    { value: 'savings', label: 'Savings' },
+  ];
+
+  function startEditing(tx: Transaction) {
+    setEditingId(tx.id);
+    setDraftTitle(tx.title);
+    setDraftAmount(String(tx.amount));
+    setDraftCategory(tx.category);
+    setDraftBucket(tx.bucket);
+    setDraftDate(tx.date);
+  }
+
+  function cancelEditing() {
+    setEditingId(null);
+  }
+
+  function saveEditing(event: FormEvent, originalTx: Transaction) {
+    event.preventDefault();
+    const parsedAmount = Math.round(Number(draftAmount));
+    const trimmedTitle = draftTitle.trim();
+    const trimmedCategory = draftCategory.trim() || originalTx.category;
+
+    if (!trimmedTitle || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return;
+    }
+
+    onUpdateTransaction({
+      ...originalTx,
+      title: trimmedTitle,
+      amount: parsedAmount,
+      category: trimmedCategory,
+      bucket: draftBucket,
+      date: draftDate || originalTx.date,
+    });
+    setEditingId(null);
+  }
+
+  return (
+    <section
+      id="recent-activity"
+      aria-label="Recent activity"
+      className="rounded-[20px] border border-white/[0.08] bg-[#12151E] p-5 shadow-[0_14px_34px_rgba(0,0,0,0.35)] sm:p-6"
+    >
+      {/* Header & Filter Pills */}
+      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-wrap items-baseline gap-2.5">
+          <h2 className="text-lg font-semibold text-white">Recent Activity</h2>
+          <span className="text-sm text-[#8A94A6] tabular-nums">
+            {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} this month
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            {filterTabs.map((tab) => {
+              const isActive = activeFilter === tab.value;
+              return (
+                <button
+                  key={tab.value}
+                  type="button"
+                  onClick={() => onChangeFilter(tab.value)}
+                  className={`rounded-full px-3.5 py-1.5 text-xs font-semibold tabular-nums transition cursor-pointer ${
+                    isActive
+                      ? 'border border-[#3B82F6]/45 bg-[#1B2A4A] text-[#60A5FA]'
+                      : 'border border-transparent text-[#8A94A6] hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={onResetSampleData}
+            title="Restore default ₹60,000 budget and 5 sample entries"
+            className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-transparent px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:border-white/20 hover:text-white cursor-pointer"
+          >
+            <RotateCcw className="h-3 w-3" />
+            <span>Reset Sample Data</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Activity Rows */}
+      <div className="mt-4 divide-y divide-white/[0.06]">
+        {filteredTransactions.length === 0 ? (
+          <div className="py-10 text-center text-sm text-[#8A94A6]">
+            No entries in this category yet. Use the quick logger above to add one.
+          </div>
+        ) : (
+          filteredTransactions.map((tx) => {
+            const badge = BUCKET_BADGE_STYLE[tx.bucket];
+            const isEditing = editingId === tx.id;
+
+            if (isEditing) {
+              return (
+                <form
+                  key={tx.id}
+                  onSubmit={(e) => saveEditing(e, tx)}
+                  className="grid grid-cols-1 gap-2.5 py-4 sm:grid-cols-12 sm:items-center"
+                >
+                  <input
+                    type="text"
+                    value={draftTitle}
+                    onChange={(e) => setDraftTitle(e.target.value)}
+                    aria-label="Edit title"
+                    className="sm:col-span-4 rounded-lg border border-white/10 bg-[#0B0D14] px-3 py-1.5 text-sm text-white outline-none focus:border-[#3B82F6]"
+                  />
+                  <input
+                    type="text"
+                    value={draftCategory}
+                    onChange={(e) => setDraftCategory(e.target.value)}
+                    aria-label="Edit category"
+                    className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D14] px-3 py-1.5 text-sm text-white outline-none focus:border-[#3B82F6]"
+                  />
+                  <input
+                    type="date"
+                    value={draftDate}
+                    onChange={(e) => setDraftDate(e.target.value)}
+                    aria-label="Edit date"
+                    className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D14] px-2.5 py-1.5 text-xs text-white tabular-nums outline-none focus:border-[#3B82F6]"
+                  />
+                  <select
+                    value={draftBucket}
+                    onChange={(e) => setDraftBucket(e.target.value as BucketType)}
+                    aria-label="Edit bucket"
+                    className="sm:col-span-1 rounded-lg border border-white/10 bg-[#0B0D14] px-2 py-1.5 text-xs text-white outline-none focus:border-[#3B82F6]"
+                  >
+                    <option value="needs">Needs</option>
+                    <option value="wants">Wants</option>
+                    <option value="savings">Savings</option>
+                  </select>
+                  <input
+                    type="number"
+                    min={1}
+                    value={draftAmount}
+                    onChange={(e) => setDraftAmount(e.target.value)}
+                    aria-label="Edit amount"
+                    className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D14] px-3 py-1.5 text-right text-sm font-semibold text-white tabular-nums outline-none focus:border-[#3B82F6]"
+                  />
+                  <div className="flex items-center justify-end gap-1 sm:col-span-1">
+                    <button
+                      type="submit"
+                      aria-label="Save transaction"
+                      className="rounded-lg p-1.5 text-[#34D399] transition hover:bg-white/5 cursor-pointer"
+                    >
+                      <Check className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelEditing}
+                      aria-label="Cancel editing"
+                      className="rounded-lg p-1.5 text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+                </form>
+              );
+            }
+
+            return (
+              <div
+                key={tx.id}
+                className="group flex flex-col gap-3 py-4 transition-colors sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex items-center gap-3.5 min-w-0">
+                  <div
+                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl ${ICON_CONTAINER_STYLE[tx.bucket]}`}
+                  >
+                    <TransactionIcon tx={tx} />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="truncate text-[15px] font-semibold text-white">{tx.title}</div>
+                    <div className="mt-0.5 text-xs text-[#8A94A6] tabular-nums">
+                      {formatShortDate(tx.date)} • {tx.category}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-4 pl-13 sm:justify-end sm:pl-0">
+                  <span
+                    className={`rounded-full px-3 py-1 text-xs font-semibold ${badge.classes}`}
+                  >
+                    {badge.label}
+                  </span>
+
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`min-w-[84px] text-right text-[15px] font-bold tabular-nums ${
+                        tx.bucket === 'savings' ? 'text-[#7C8CFF]' : 'text-white'
+                      }`}
+                    >
+                      {formatINR(tx.amount)}
+                    </span>
+
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => startEditing(tx)}
+                        aria-label={`Edit ${tx.title}`}
+                        className="rounded-lg p-1.5 text-[#6B7280] transition hover:bg-white/5 hover:text-white cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteTransaction(tx.id)}
+                        aria-label={`Delete ${tx.title}`}
+                        className="rounded-lg p-1.5 text-[#6B7280] transition hover:bg-[#351722] hover:text-[#FB7185] opacity-80 sm:opacity-0 sm:group-hover:opacity-100 focus:opacity-100 cursor-pointer"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </section>
+  );
+}

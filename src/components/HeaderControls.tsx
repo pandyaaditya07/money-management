@@ -1,0 +1,334 @@
+import { Check, Pencil, X } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { DEFAULT_SPLIT_RULE, type MonthlyIncome, type SplitRule } from '../types/budget.ts';
+import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
+
+interface HeaderControlsProps {
+  monthlyIncome: MonthlyIncome;
+  splitRule: SplitRule;
+  onUpdateIncome: (amount: number) => void;
+  onUpdateSplitRule: (rule: SplitRule) => void;
+}
+
+const RULE_PRESETS: readonly { label: string; rule: SplitRule }[] = [
+  { label: '50 / 20 / 30', rule: DEFAULT_SPLIT_RULE },
+  { label: '60 / 20 / 20', rule: { needs: 60, wants: 20, savings: 20 } },
+  { label: '40 / 20 / 40', rule: { needs: 40, wants: 20, savings: 40 } },
+];
+
+export function HeaderControls({
+  monthlyIncome,
+  splitRule,
+  onUpdateIncome,
+  onUpdateSplitRule,
+}: HeaderControlsProps) {
+  const [isEditingIncome, setIsEditingIncome] = useState(false);
+  const [incomeDraft, setIncomeDraft] = useState(String(monthlyIncome.amount));
+  const incomeInputRef = useRef<HTMLInputElement>(null);
+
+  const [isRuleOpen, setIsRuleOpen] = useState(false);
+  const [draftRule, setDraftRule] = useState<SplitRule>(splitRule);
+  const rulePopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (isEditingIncome) {
+      incomeInputRef.current?.focus();
+      incomeInputRef.current?.select();
+    }
+  }, [isEditingIncome]);
+
+  useEffect(() => {
+    if (!isRuleOpen) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        setIsRuleOpen(false);
+        setDraftRule(splitRule);
+      }
+    }
+
+    function handlePointerDown(event: MouseEvent) {
+      if (rulePopoverRef.current && !rulePopoverRef.current.contains(event.target as Node)) {
+        setIsRuleOpen(false);
+        setDraftRule(splitRule);
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [isRuleOpen, splitRule]);
+
+  function commitIncomeEdit() {
+    const parsed = Number(incomeDraft.replace(/[^0-9.]/g, ''));
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      onUpdateIncome(Math.round(parsed));
+    } else {
+      setIncomeDraft(String(monthlyIncome.amount));
+    }
+    setIsEditingIncome(false);
+  }
+
+  function handleIncomeSubmit(event: FormEvent) {
+    event.preventDefault();
+    commitIncomeEdit();
+  }
+
+  function cancelIncomeEdit() {
+    setIncomeDraft(String(monthlyIncome.amount));
+    setIsEditingIncome(false);
+  }
+
+  const ruleTotal = draftRule.needs + draftRule.wants + draftRule.savings;
+  const isRuleValid =
+    ruleTotal === 100 &&
+    draftRule.needs >= 0 &&
+    draftRule.wants >= 0 &&
+    draftRule.savings >= 0;
+
+  const previewTargets = calculateBucketTargets(monthlyIncome, draftRule);
+
+  function handleRuleFieldChange(field: keyof SplitRule, rawValue: string) {
+    const cleaned = rawValue === '' ? 0 : Math.max(0, Math.min(100, Math.round(Number(rawValue))));
+    setDraftRule((prev) => ({
+      ...prev,
+      [field]: Number.isFinite(cleaned) ? cleaned : 0,
+    }));
+  }
+
+  function handleRuleSubmit(event: FormEvent) {
+    event.preventDefault();
+    if (!isRuleValid) return;
+    onUpdateSplitRule({ ...draftRule });
+    setIsRuleOpen(false);
+  }
+
+  return (
+    <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <h1 className="text-3xl font-bold tracking-tight text-white sm:text-[34px]">
+          Money Management
+        </h1>
+        <p className="mt-1 text-sm text-[#8A94A6]">Helps to spend money wisely</p>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3">
+        {/* Editable Monthly Income Pill */}
+        <div className="rounded-2xl border border-[#3B82F6]/35 bg-[#12151E] px-4 py-2.5 shadow-[0_0_24px_rgba(59,130,246,0.12)] transition-colors hover:border-[#3B82F6]/55">
+          <div className="text-[10px] font-semibold tracking-[0.12em] text-[#8A94A6] uppercase">
+            Monthly Income
+          </div>
+
+          {isEditingIncome ? (
+            <form onSubmit={handleIncomeSubmit} className="mt-0.5 flex items-center gap-1.5">
+              <span className="text-lg font-bold text-[#8A94A6]">₹</span>
+              <input
+                ref={incomeInputRef}
+                type="number"
+                min={0}
+                step={500}
+                aria-label="Monthly Income"
+                value={incomeDraft}
+                onChange={(e) => setIncomeDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
+                    cancelIncomeEdit();
+                  }
+                }}
+                className="w-28 rounded-lg border border-[#3B82F6]/50 bg-[#090A0F] px-2 py-0.5 text-lg font-bold text-white tabular-nums outline-none focus:border-[#60A5FA]"
+              />
+              <button
+                type="submit"
+                aria-label="Save monthly income"
+                className="rounded-md p-1 text-[#34D399] transition hover:bg-white/5 cursor-pointer"
+              >
+                <Check className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                onClick={cancelIncomeEdit}
+                aria-label="Cancel editing monthly income"
+                className="rounded-md p-1 text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </form>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setIncomeDraft(String(monthlyIncome.amount));
+                setIsEditingIncome(true);
+              }}
+              className="mt-0.5 flex items-center gap-3 text-left cursor-pointer group"
+              title="Click to edit monthly income"
+            >
+              <span className="text-xl font-bold text-white tabular-nums">
+                {formatINR(monthlyIncome.amount)}
+              </span>
+              <Pencil className="h-3.5 w-3.5 text-[#60A5FA] transition group-hover:scale-110" />
+            </button>
+          )}
+        </div>
+
+        {/* Interactive Split Rule Pill + Popover */}
+        <div className="relative" ref={rulePopoverRef}>
+          <button
+            type="button"
+            onClick={() => {
+              setDraftRule(splitRule);
+              setIsRuleOpen((open) => !open);
+            }}
+            aria-expanded={isRuleOpen}
+            className="flex items-center gap-2.5 rounded-full border border-white/[0.09] bg-[#12151E] px-4 py-3 text-sm font-medium text-[#E5E7EB] tabular-nums transition hover:border-white/20 hover:bg-[#171B26] cursor-pointer"
+          >
+            <span>
+              Rule: {splitRule.needs} / {splitRule.wants} / {splitRule.savings}
+            </span>
+            <Pencil className="h-3.5 w-3.5 text-[#60A5FA]" />
+          </button>
+
+          {isRuleOpen && (
+            <div
+              role="dialog"
+              aria-label="Customize budget split rule"
+              className="absolute right-0 z-30 mt-3 w-80 rounded-2xl border border-white/10 bg-[#12151E] p-5 shadow-[0_24px_60px_rgba(0,0,0,0.65)]"
+            >
+              <div className="flex items-center justify-between">
+                <div>
+                  <h2 className="text-sm font-semibold text-white">Customize Split Rule</h2>
+                  <p className="mt-0.5 text-xs text-[#8A94A6]">
+                    Percentages must total exactly 100%
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsRuleOpen(false);
+                    setDraftRule(splitRule);
+                  }}
+                  aria-label="Close split rule editor"
+                  className="rounded-lg p-1 text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 flex flex-wrap gap-1.5">
+                {RULE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => setDraftRule({ ...preset.rule })}
+                    className="rounded-full border border-white/[0.08] bg-[#090A0F] px-2.5 py-1 text-xs text-[#9CA3AF] tabular-nums transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={handleRuleSubmit} className="mt-4 space-y-3">
+                <div className="space-y-2.5">
+                  <label className="flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <span className="font-medium text-[#FB7185]">Needs</span>
+                      <span className="ml-2 text-xs text-[#8A94A6] tabular-nums">
+                        {formatINR(previewTargets.needsTarget)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={draftRule.needs}
+                        onChange={(e) => handleRuleFieldChange('needs', e.target.value)}
+                        className="w-16 rounded-lg border border-white/10 bg-[#090A0F] px-2.5 py-1.5 text-right text-sm font-semibold text-white tabular-nums outline-none focus:border-[#FB7185]"
+                      />
+                      <span className="text-xs text-[#8A94A6]">%</span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <span className="font-medium text-[#34D399]">Wants</span>
+                      <span className="ml-2 text-xs text-[#8A94A6] tabular-nums">
+                        {formatINR(previewTargets.wantsTarget)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={draftRule.wants}
+                        onChange={(e) => handleRuleFieldChange('wants', e.target.value)}
+                        className="w-16 rounded-lg border border-white/10 bg-[#090A0F] px-2.5 py-1.5 text-right text-sm font-semibold text-white tabular-nums outline-none focus:border-[#34D399]"
+                      />
+                      <span className="text-xs text-[#8A94A6]">%</span>
+                    </div>
+                  </label>
+
+                  <label className="flex items-center justify-between gap-3 text-sm">
+                    <div>
+                      <span className="font-medium text-[#818CF8]">Savings</span>
+                      <span className="ml-2 text-xs text-[#8A94A6] tabular-nums">
+                        {formatINR(previewTargets.savingsTarget)}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={draftRule.savings}
+                        onChange={(e) => handleRuleFieldChange('savings', e.target.value)}
+                        className="w-16 rounded-lg border border-white/10 bg-[#090A0F] px-2.5 py-1.5 text-right text-sm font-semibold text-white tabular-nums outline-none focus:border-[#818CF8]"
+                      />
+                      <span className="text-xs text-[#8A94A6]">%</span>
+                    </div>
+                  </label>
+                </div>
+
+                <div className="flex items-center justify-between border-t border-white/[0.08] pt-3 text-xs">
+                  <span className="text-[#8A94A6]">Total Allocation</span>
+                  <span
+                    className={`font-semibold tabular-nums ${
+                      isRuleValid ? 'text-[#34D399]' : 'text-[#FB7185]'
+                    }`}
+                  >
+                    {ruleTotal}% {isRuleValid ? '• Valid' : '• Must equal 100%'}
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsRuleOpen(false);
+                      setDraftRule(splitRule);
+                    }}
+                    className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={!isRuleValid}
+                    className="rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                  >
+                    Apply Rule
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      </div>
+    </header>
+  );
+}
