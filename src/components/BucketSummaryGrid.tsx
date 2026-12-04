@@ -57,7 +57,10 @@ export function BucketSummaryGrid({ breakdown, splitRule }: BucketSummaryGridPro
             'bg-gradient-to-r from-[#F43F5E] to-[#FB7185] shadow-[0_0_14px_rgba(244,63,94,0.35)]';
           percentClasses = 'text-[#FB7185] font-medium';
         } else if (meta.bucket === 'savings') {
-          if (summary.remaining > 0) {
+          if (summary.target === 0 && summary.actual === 0) {
+            pillText = `${formatINR(0)} to goal`;
+            pillClasses = 'bg-[#1D2242] text-[#818CF8] border border-[#6366F1]/25';
+          } else if (summary.remaining > 0) {
             pillText = `${formatINR(summary.remaining)} to goal`;
             pillClasses = 'bg-[#1D2242] text-[#818CF8] border border-[#6366F1]/25';
           } else {

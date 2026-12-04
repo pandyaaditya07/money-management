@@ -13,24 +13,32 @@ import {
 } from '../types/budget.ts';
 
 /**
- * localStorage key used to persist the user's income, split rule, and transactions.
+ * localStorage key used to persist the guest user's income, split rule, and transactions.
  */
-export const BUDGET_STORAGE_KEY = 'money_management_budget_state_v1';
+export const BUDGET_STORAGE_KEY = 'money_management_budget_state_v2';
 
 /**
- * Default monthly income seed value (₹60,000) matching the reference dashboard.
+ * Default zero-state monthly income (₹0) for newly registered or first-time users.
  */
 export const DEFAULT_MONTHLY_INCOME: Readonly<MonthlyIncome> = {
+  amount: 0,
+  currency: 'INR',
+};
+
+/**
+ * Demo monthly income value (₹60,000) loaded on demand via "Load Demo Data".
+ */
+export const DEMO_MONTHLY_INCOME: Readonly<MonthlyIncome> = {
   amount: 60000,
   currency: 'INR',
 };
 
 /**
- * Default 5 sample transactions matching the reference UI screens.
+ * 5 sample demo transactions matching the reference UI screens.
  */
-export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
+export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
   {
-    id: 'seed-tx-1',
+    id: '11111111-1111-4111-8111-111111111101',
     title: 'Housing, Rent & Electricity',
     amount: 21500,
     bucket: 'needs',
@@ -38,7 +46,7 @@ export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     date: '2026-12-01',
   },
   {
-    id: 'seed-tx-2',
+    id: '11111111-1111-4111-8111-111111111102',
     title: 'Nifty 50 Index SIP & Emergency FD',
     amount: 17000,
     bucket: 'savings',
@@ -46,7 +54,7 @@ export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     date: '2026-12-02',
   },
   {
-    id: 'seed-tx-3',
+    id: '11111111-1111-4111-8111-111111111103',
     title: 'Groceries, Milk & Daily Commute',
     amount: 12000,
     bucket: 'needs',
@@ -54,7 +62,7 @@ export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     date: '2026-12-03',
   },
   {
-    id: 'seed-tx-4',
+    id: '11111111-1111-4111-8111-111111111104',
     title: 'Weekend Dinner & Specialty Coffee',
     amount: 4200,
     bucket: 'wants',
@@ -62,7 +70,7 @@ export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     date: '2026-12-03',
   },
   {
-    id: 'seed-tx-5',
+    id: '11111111-1111-4111-8111-111111111105',
     title: 'Sneakers & Streaming Subscriptions',
     amount: 5300,
     bucket: 'wants',
@@ -446,15 +454,40 @@ export function generateOverspendAlerts(
 }
 
 /**
- * Returns a fresh deep-cloned copy of the default seed data (`₹60,000` monthly income,
- * `50 / 20 / 30` rule, and the 5 sample entries from the reference screens).
+ * Returns a fresh zero-state budget (`₹0` monthly income, `50 / 20 / 30` rule, and
+ * empty transaction list) for first-time or newly registered users.
  */
-export function getDefaultSeedData(): BudgetState {
+export function getZeroBudgetState(): BudgetState {
   return {
     monthlyIncome: { ...DEFAULT_MONTHLY_INCOME },
     splitRule: { ...DEFAULT_SPLIT_RULE },
-    transactions: DEFAULT_TRANSACTIONS.map((tx) => ({ ...tx })),
+    transactions: [],
   };
+}
+
+/**
+ * Returns a fresh deep-cloned copy of the ₹60,000 demo dataset (5 sample entries
+ * from the reference screens) with unique transaction IDs.
+ */
+export function getDemoSeedData(): BudgetState {
+  return {
+    monthlyIncome: { ...DEMO_MONTHLY_INCOME },
+    splitRule: { ...DEFAULT_SPLIT_RULE },
+    transactions: DEMO_TRANSACTIONS.map((tx) => ({
+      ...tx,
+      id:
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? crypto.randomUUID()
+          : tx.id,
+    })),
+  };
+}
+
+/**
+ * Alias returning the zero-state default onboarding budget.
+ */
+export function getDefaultSeedData(): BudgetState {
+  return getZeroBudgetState();
 }
 
 /**
@@ -509,22 +542,22 @@ function getSafeLocalStorage(): Storage | null {
 
 /**
  * Loads budget state from `localStorage` (or an injected storage implementation).
- * When storage is empty or unparseable, seeds and returns the default `₹60,000` budget
- * and 5 reference transactions.
+ * When storage is empty or unparseable, initializes and returns the zero-state budget
+ * (`₹0` monthly income, `50 / 20 / 30` split, and `[]` transactions).
  */
 export function loadBudgetState(
   storage: Pick<Storage, 'getItem' | 'setItem'> | null = getSafeLocalStorage(),
 ): BudgetState {
   if (!storage) {
-    return getDefaultSeedData();
+    return getZeroBudgetState();
   }
 
   try {
     const raw = storage.getItem(BUDGET_STORAGE_KEY);
     if (!raw) {
-      const seed = getDefaultSeedData();
-      storage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(seed));
-      return seed;
+      const zeroState = getZeroBudgetState();
+      storage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(zeroState));
+      return zeroState;
     }
 
     const parsed: unknown = JSON.parse(raw);
@@ -532,16 +565,33 @@ export function loadBudgetState(
       return parsed;
     }
   } catch {
-    // Fall back to fresh seed data if storage access or JSON parsing fails.
+    // Fall back to fresh zero state if storage access or JSON parsing fails.
   }
 
-  const fallbackSeed = getDefaultSeedData();
+  const fallbackState = getZeroBudgetState();
   try {
-    storage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(fallbackSeed));
+    storage.setItem(BUDGET_STORAGE_KEY, JSON.stringify(fallbackState));
   } catch {
     // Ignore storage write quota/privacy errors.
   }
-  return fallbackSeed;
+  return fallbackState;
+}
+
+/**
+ * Clears locally persisted budget state (used on sign-out to prevent cross-user leakage).
+ */
+export function clearLocalBudgetState(
+  storage: Pick<Storage, 'removeItem'> | null = getSafeLocalStorage(),
+): void {
+  if (!storage) {
+    return;
+  }
+
+  try {
+    storage.removeItem(BUDGET_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 /**

@@ -1,4 +1,4 @@
-import { Check, Pencil, X } from 'lucide-react';
+import { Check, Cloud, LogIn, LogOut, Pencil, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { DEFAULT_SPLIT_RULE, type MonthlyIncome, type SplitRule } from '../types/budget.ts';
 import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
@@ -6,8 +6,12 @@ import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
 interface HeaderControlsProps {
   monthlyIncome: MonthlyIncome;
   splitRule: SplitRule;
+  username: string | null;
+  isSyncing?: boolean;
   onUpdateIncome: (amount: number) => void;
   onUpdateSplitRule: (rule: SplitRule) => void;
+  onOpenAuth: () => void;
+  onSignOut: () => void;
 }
 
 const RULE_PRESETS: readonly { label: string; rule: SplitRule }[] = [
@@ -19,8 +23,12 @@ const RULE_PRESETS: readonly { label: string; rule: SplitRule }[] = [
 export function HeaderControls({
   monthlyIncome,
   splitRule,
+  username,
+  isSyncing = false,
   onUpdateIncome,
   onUpdateSplitRule,
+  onOpenAuth,
+  onSignOut,
 }: HeaderControlsProps) {
   const [isEditingIncome, setIsEditingIncome] = useState(false);
   const [incomeDraft, setIncomeDraft] = useState(String(monthlyIncome.amount));
@@ -107,15 +115,49 @@ export function HeaderControls({
   }
 
   return (
-    <header className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight text-white sm:text-[34px]">
-          Money Management
-        </h1>
-        <p className="mt-1 text-sm text-[#8A94A6]">Helps to spend money wisely</p>
+    <header className="space-y-4">
+      {/* Account & Cloud Sync Strip */}
+      <div className="flex flex-wrap items-center justify-end gap-2.5">
+        {username ? (
+          <>
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#E5E7EB]">
+              <Cloud
+                className={`h-3.5 w-3.5 ${
+                  isSyncing ? 'animate-pulse text-[#60A5FA]' : 'text-[#34D399]'
+                }`}
+              />
+              <span>Welcome, {username}</span>
+            </div>
+            <button
+              type="button"
+              onClick={onSignOut}
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition hover:border-[#FB7185]/40 hover:text-[#FB7185] cursor-pointer"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sign Out</span>
+            </button>
+          </>
+        ) : (
+          <button
+            type="button"
+            onClick={onOpenAuth}
+            className="inline-flex items-center gap-2 rounded-full border border-[#3B82F6]/40 bg-[#142038] px-4 py-1.5 text-xs font-semibold text-[#60A5FA] transition hover:border-[#60A5FA]/70 hover:bg-[#1B2A4A] cursor-pointer"
+          >
+            <LogIn className="h-3.5 w-3.5" />
+            <span>Sign In / Register</span>
+          </button>
+        )}
       </div>
 
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <h1 className="text-3xl font-bold tracking-tight text-white sm:text-[34px]">
+            Money Management
+          </h1>
+          <p className="mt-1 text-sm text-[#8A94A6]">Helps to spend money wisely</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-3">
         {/* Editable Monthly Income Pill */}
         <div className="rounded-2xl border border-[#3B82F6]/35 bg-[#12151E] px-4 py-2.5 shadow-[0_0_24px_rgba(59,130,246,0.12)] transition-colors hover:border-[#3B82F6]/55">
           <div className="text-[10px] font-semibold tracking-[0.12em] text-[#8A94A6] uppercase">
@@ -327,6 +369,7 @@ export function HeaderControls({
               </form>
             </div>
           )}
+        </div>
         </div>
       </div>
     </header>

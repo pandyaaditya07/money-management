@@ -1,9 +1,9 @@
 import {
   Check,
   Coffee,
+  Database,
   Home,
   Pencil,
-  RotateCcw,
   ShoppingBag,
   ShoppingCart,
   Trash2,
@@ -23,7 +23,8 @@ interface ActivityFeedProps {
   onChangeFilter: (filter: ActivityFilter) => void;
   onUpdateTransaction: (updated: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
-  onResetSampleData: () => void;
+  onLoadDemoData: () => void;
+  onClearAllData: () => void;
 }
 
 const BUCKET_BADGE_STYLE: Record<BucketType, { label: string; classes: string }> = {
@@ -98,7 +99,8 @@ export function ActivityFeed({
   onChangeFilter,
   onUpdateTransaction,
   onDeleteTransaction,
-  onResetSampleData,
+  onLoadDemoData,
+  onClearAllData,
 }: ActivityFeedProps) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
@@ -189,15 +191,26 @@ export function ActivityFeed({
             })}
           </div>
 
-          <button
-            type="button"
-            onClick={onResetSampleData}
-            title="Restore default ₹60,000 budget and 5 sample entries"
-            className="ml-1 inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-transparent px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:border-white/20 hover:text-white cursor-pointer"
-          >
-            <RotateCcw className="h-3 w-3" />
-            <span>Reset Sample Data</span>
-          </button>
+          <div className="ml-1 flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={onLoadDemoData}
+              title="Load ₹60,000 sample budget and 5 reference entries"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-transparent px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
+            >
+              <Database className="h-3 w-3" />
+              <span>Load Demo Data</span>
+            </button>
+            <button
+              type="button"
+              onClick={onClearAllData}
+              title="Reset monthly income to ₹0 and clear all entries"
+              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-transparent px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:border-[#FB7185]/40 hover:text-[#FB7185] cursor-pointer"
+            >
+              <Trash2 className="h-3 w-3" />
+              <span>Clear All Data</span>
+            </button>
+          </div>
         </div>
       </div>
 
@@ -205,7 +218,9 @@ export function ActivityFeed({
       <div className="mt-4 divide-y divide-white/[0.06]">
         {filteredTransactions.length === 0 ? (
           <div className="py-10 text-center text-sm text-[#8A94A6]">
-            No entries in this category yet. Use the quick logger above to add one.
+            {transactions.length === 0
+              ? 'No entries yet. Set your monthly income above and log an expense, or click Load Demo Data.'
+              : 'No entries in this category yet. Use the quick logger above to add one.'}
           </div>
         ) : (
           filteredTransactions.map((tx) => {
