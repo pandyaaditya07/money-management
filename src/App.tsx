@@ -4,7 +4,12 @@ import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
 import { HeaderControls } from './components/HeaderControls.tsx';
 import { OverspendAlertBanner } from './components/OverspendAlertBanner.tsx';
 import { QuickExpenseLogger } from './components/QuickExpenseLogger.tsx';
-import type { BudgetState, BucketType, SplitRule, Transaction } from './types/budget.ts';
+import type {
+  BudgetState,
+  OverspendScope,
+  SplitRule,
+  Transaction,
+} from './types/budget.ts';
 import {
   calculateAllBucketSummaries,
   generateOverspendAlerts,
@@ -88,8 +93,8 @@ export function App() {
     setActiveFilter('all');
   }
 
-  function handleInspectBucket(bucket: Extract<BucketType, 'needs' | 'wants'>) {
-    setActiveFilter(bucket);
+  function handleInspectBucket(scope: OverspendScope) {
+    setActiveFilter(scope === 'total' ? 'all' : scope);
     activityContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 

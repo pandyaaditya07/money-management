@@ -88,10 +88,16 @@ export interface OverspendDriver {
 }
 
 /**
- * Actionable overspend diagnosis generated when Needs or Wants exceeds its ceiling.
+ * Scope of an overspend alert: an individual budget bucket or total monthly outflow.
+ */
+export type OverspendScope = BucketType | 'total';
+
+/**
+ * Actionable overspend diagnosis generated when Needs, Wants, Savings & Investments,
+ * or total combined outflow exceeds its ceiling.
  */
 export interface OverspendAlert {
-  bucket: Extract<BucketType, 'needs' | 'wants'>;
+  bucket: OverspendScope;
   title: string;
   summary: string;
   target: number;

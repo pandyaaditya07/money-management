@@ -74,7 +74,7 @@ export const DEFAULT_TRANSACTIONS: readonly Readonly<Transaction>[] = [
 const BUCKET_LABELS: Record<BucketType, string> = {
   needs: 'Needs',
   wants: 'Wants',
-  savings: 'Savings',
+  savings: 'Savings & Investments',
 };
 
 const inrFormatter = new Intl.NumberFormat('en-IN', {
@@ -180,11 +180,11 @@ export function calculateAllBucketSummaries(
 }
 
 /**
- * Finds the single largest transaction within `bucket` and calculates its percentage share
- * of that bucket's total spend.
+ * Finds the single largest transaction within `scope` (`'all'` or a specific bucket)
+ * and calculates its percentage share of `actualSpend`.
  */
 function findPrimaryDriver(
-  bucket: BucketType,
+  scope: BucketType | 'all',
   actualSpend: number,
   transactions: readonly Transaction[],
 ): OverspendDriver | null {
@@ -195,7 +195,7 @@ function findPrimaryDriver(
   let topTransaction: Transaction | null = null;
 
   for (const tx of transactions) {
-    if (tx.bucket !== bucket) {
+    if (scope !== 'all' && tx.bucket !== scope) {
       continue;
     }
     const txAmount = sanitizeNonNegative(tx.amount);
@@ -224,17 +224,17 @@ function findPrimaryDriver(
 }
 
 /**
- * Generates plain-English rebalance guidance tailored to which discretionary/essential
- * bucket exceeded its ceiling and whether sibling buckets have room to absorb the overage.
+ * Generates plain-English rebalance guidance tailored to whichever bucket exceeded
+ * its ceiling and whether sibling buckets have room to absorb the overage.
  */
 function buildRebalanceGuidance(
-  bucket: Extract<BucketType, 'needs' | 'wants'>,
+  bucket: BucketType,
   overage: number,
   breakdown: BudgetBreakdown,
   splitRule: SplitRule,
 ): { headline: string; suggestion: string } {
   const bucketLabel = BUCKET_LABELS[bucket];
-  const headline = `Trim ${formatINR(overage)} from ${bucketLabel}`;
+  const headline = `Trim ${formatINR(overage)} from ${bucket === 'savings' ? 'Savings' : bucketLabel}`;
   const savingsTargetFormatted = formatINR(breakdown.savings.target);
 
   if (bucket === 'needs') {
@@ -261,29 +261,48 @@ function buildRebalanceGuidance(
     };
   }
 
-  // Bucket === 'wants'
-  const needsRemaining = breakdown.needs.remaining;
-  if (needsRemaining >= overage) {
+  if (bucket === 'wants') {
+    const needsRemaining = breakdown.needs.remaining;
+    if (needsRemaining >= overage) {
+      return {
+        headline,
+        suggestion: `Pause discretionary spending by ${formatINR(overage)} to stay on plan, or offset from your ${formatINR(needsRemaining)} unused Needs buffer while protecting ${savingsTargetFormatted} in savings.`,
+      };
+    }
+
     return {
       headline,
-      suggestion: `Pause discretionary spending by ${formatINR(overage)} to stay on plan, or offset from your ${formatINR(needsRemaining)} unused Needs buffer while protecting ${savingsTargetFormatted} in savings.`,
+      suggestion: `Pause non-essential dining and lifestyle spending by ${formatINR(overage)} this month to protect your ${savingsTargetFormatted} savings target.`,
     };
   }
 
+  // Bucket === 'savings'
   return {
-    headline,
-    suggestion: `Pause non-essential dining and lifestyle spending by ${formatINR(overage)} this month to protect your ${savingsTargetFormatted} savings target.`,
+    headline: `Shift ${formatINR(overage)} back from Savings`,
+    suggestion: `Over-allocating to Savings by ${formatINR(overage)} reduces liquid cash flow for Needs and Wants—shift ${formatINR(overage)} back to spending reserves or adjust your ${splitRule.needs}/${splitRule.wants}/${splitRule.savings} split rule.`,
   };
 }
 
 /**
- * Builds the concise status line summarizing the sibling spending bucket and savings progress.
+ * Builds the concise status line summarizing sibling buckets and overall progress.
  */
 function buildStatusNote(
-  alertBucket: Extract<BucketType, 'needs' | 'wants'>,
+  alertBucket: BucketType,
   breakdown: BudgetBreakdown,
   splitRule: SplitRule,
 ): string {
+  if (alertBucket === 'savings') {
+    const needs = breakdown.needs;
+    const wants = breakdown.wants;
+    const needsState = needs.isOverBudget
+      ? `Needs is over by ${formatINR(needs.overage)} (${formatINR(needs.actual)} / ${formatINR(needs.target)})`
+      : `Needs is within limit (${formatINR(needs.actual)} / ${formatINR(needs.target)})`;
+    const wantsState = wants.isOverBudget
+      ? `Wants is over by ${formatINR(wants.overage)} (${formatINR(wants.actual)} / ${formatINR(wants.target)}).`
+      : `Wants is within limit (${formatINR(wants.actual)} / ${formatINR(wants.target)}).`;
+    return `${needsState} • ${wantsState}`;
+  }
+
   const siblingBucket: Extract<BucketType, 'needs' | 'wants'> =
     alertBucket === 'needs' ? 'wants' : 'needs';
   const sibling = breakdown[siblingBucket];
@@ -300,25 +319,102 @@ function buildStatusNote(
   } else if (savings.remaining === 0) {
     savingsStatus = `Savings is right on your ${splitRule.savings}% target.`;
   } else {
-    savingsStatus = `Savings is ${formatINR(Math.abs(savings.remaining))} ahead of your ${splitRule.savings}% target.`;
+    savingsStatus = `Savings is ${formatINR(savings.overage)} over your ${splitRule.savings}% target.`;
   }
 
   return `${siblingStatus} • ${savingsStatus}`;
 }
 
 /**
- * Generates overspend diagnosis alerts whenever Needs or Wants exceeds its target ceiling.
- * Dynamically computes the exact overage rupee amount, primary expense driver, percentage
- * share of that bucket's spend, and a plain-English rebalance suggestion.
+ * Builds rebalance guidance when combined outflow across all buckets exceeds `monthlyIncome`.
+ */
+function buildTotalIncomeRebalanceGuidance(
+  income: number,
+  overage: number,
+  breakdown: BudgetBreakdown,
+): { headline: string; suggestion: string } {
+  const headline = `Trim ${formatINR(overage)} from Wants or Savings`;
+  const wantsActual = breakdown.wants.actual;
+  const savingsActual = breakdown.savings.actual;
+  const incomeFormatted = formatINR(income);
+
+  if (wantsActual >= overage) {
+    const cappedWants = wantsActual - overage;
+    return {
+      headline,
+      suggestion: `Trim ${formatINR(overage)} from Wants (capping Wants at ${formatINR(cappedWants)} instead of ${formatINR(wantsActual)}) so total outflow stays within your ${incomeFormatted} monthly income.`,
+    };
+  }
+
+  if (wantsActual > 0 && wantsActual + savingsActual >= overage) {
+    const savingsTrim = overage - wantsActual;
+    const cappedSavings = savingsActual - savingsTrim;
+    return {
+      headline,
+      suggestion: `Pause ${formatINR(wantsActual)} in Wants and trim ${formatINR(savingsTrim)} from Savings (to ${formatINR(cappedSavings)}) so total outflow stays within ${incomeFormatted}.`,
+    };
+  }
+
+  if (savingsActual >= overage) {
+    const cappedSavings = savingsActual - overage;
+    return {
+      headline,
+      suggestion: `Trim ${formatINR(overage)} from Savings allocations (to ${formatINR(cappedSavings)}) or reduce fixed Needs so total outflow stays within ${incomeFormatted}.`,
+    };
+  }
+
+  const discretionaryTotal = wantsActual + savingsActual;
+  const remainingNeedsTrim = overage - discretionaryTotal;
+
+  if (discretionaryTotal > 0) {
+    return {
+      headline,
+      suggestion: `Even cutting all ${formatINR(wantsActual)} of Wants and ${formatINR(savingsActual)} of Savings leaves ${formatINR(remainingNeedsTrim)} overage—reduce Needs by ${formatINR(remainingNeedsTrim)} to stay within ${incomeFormatted}.`,
+    };
+  }
+
+  return {
+    headline: `Trim ${formatINR(overage)} from Needs`,
+    suggestion: `Reduce Needs spending by ${formatINR(overage)} to bring total outflow within your ${incomeFormatted} monthly income.`,
+  };
+}
+
+/**
+ * Generates overspend diagnosis alerts whenever Needs, Wants, or Savings & Investments
+ * exceeds its target ceiling, or whenever total combined outflow across all buckets
+ * (`needsActual + wantsActual + savingsActual`) exceeds `monthlyIncome`.
  */
 export function generateOverspendAlerts(
   monthlyIncome: MonthlyIncome | number,
   splitRule: SplitRule = DEFAULT_SPLIT_RULE,
   transactions: readonly Transaction[],
 ): OverspendAlert[] {
-  const breakdown = calculateAllBucketSummaries(monthlyIncome, splitRule, transactions);
-  const monitoredBuckets: readonly Extract<BucketType, 'needs' | 'wants'>[] = ['needs', 'wants'];
+  const income = resolveIncomeAmount(monthlyIncome);
+  const breakdown = calculateAllBucketSummaries(income, splitRule, transactions);
+  const monitoredBuckets: readonly BucketType[] = ['needs', 'wants', 'savings'];
   const alerts: OverspendAlert[] = [];
+
+  const totalAllocated =
+    breakdown.needs.actual + breakdown.wants.actual + breakdown.savings.actual;
+
+  if (totalAllocated > income) {
+    const totalOverage = totalAllocated - income;
+    const primaryDriver = findPrimaryDriver('all', totalAllocated, transactions);
+    const rebalance = buildTotalIncomeRebalanceGuidance(income, totalOverage, breakdown);
+
+    alerts.push({
+      bucket: 'total',
+      title: 'Monthly Income Exceeded',
+      summary: `Your monthly income is ${formatINR(income)}, but combined outflow across all buckets reached ${formatINR(totalAllocated)}.`,
+      target: income,
+      actual: totalAllocated,
+      overage: totalOverage,
+      primaryDriver,
+      rebalanceHeadline: rebalance.headline,
+      rebalanceSuggestion: rebalance.suggestion,
+      statusNote: `Needs: ${formatINR(breakdown.needs.actual)} • Wants: ${formatINR(breakdown.wants.actual)} • Savings: ${formatINR(breakdown.savings.actual)}`,
+    });
+  }
 
   for (const bucket of monitoredBuckets) {
     const summary = breakdown[bucket];
@@ -330,11 +426,12 @@ export function generateOverspendAlerts(
     const splitPercent = splitRule[bucket];
     const primaryDriver = findPrimaryDriver(bucket, summary.actual, transactions);
     const rebalance = buildRebalanceGuidance(bucket, summary.overage, breakdown, splitRule);
+    const activityWord = bucket === 'savings' ? 'allocation' : 'spending';
 
     alerts.push({
       bucket,
       title: `${label} Limit Exceeded`,
-      summary: `Your ${splitPercent}% ${label} ceiling is ${formatINR(summary.target)}, but actual ${label} spending reached ${formatINR(summary.actual)}.`,
+      summary: `Your ${splitPercent}% ${label} ceiling is ${formatINR(summary.target)}, but actual ${label} ${activityWord} reached ${formatINR(summary.actual)}.`,
       target: summary.target,
       actual: summary.actual,
       overage: summary.overage,

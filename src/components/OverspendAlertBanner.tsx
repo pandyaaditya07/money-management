@@ -1,15 +1,36 @@
 import { AlertTriangle, ArrowRight } from 'lucide-react';
-import type { BucketType, OverspendAlert } from '../types/budget.ts';
+import type { OverspendAlert, OverspendScope } from '../types/budget.ts';
 import { formatINR } from '../utils/budgetEngine.ts';
 
 interface OverspendAlertBannerProps {
   alerts: readonly OverspendAlert[];
-  onInspectBucket: (bucket: Extract<BucketType, 'needs' | 'wants'>) => void;
+  onInspectBucket: (scope: OverspendScope) => void;
 }
 
-const BUCKET_DISPLAY_LABEL: Record<Extract<BucketType, 'needs' | 'wants'>, string> = {
-  needs: 'Needs',
-  wants: 'Wants',
+const SCOPE_COPY: Record<
+  OverspendScope,
+  { spendLabel: string; actionLabel: string; emptyLabel: string }
+> = {
+  needs: {
+    spendLabel: 'Needs spend',
+    actionLabel: 'Inspect Needs Expenses',
+    emptyLabel: 'Needs',
+  },
+  wants: {
+    spendLabel: 'Wants spend',
+    actionLabel: 'Inspect Wants Expenses',
+    emptyLabel: 'Wants',
+  },
+  savings: {
+    spendLabel: 'Savings allocations',
+    actionLabel: 'Inspect Savings Expenses',
+    emptyLabel: 'Savings & Investments',
+  },
+  total: {
+    spendLabel: 'total outflow',
+    actionLabel: 'Inspect All Expenses',
+    emptyLabel: 'this month',
+  },
 };
 
 export function OverspendAlertBanner({ alerts, onInspectBucket }: OverspendAlertBannerProps) {
@@ -20,7 +41,7 @@ export function OverspendAlertBanner({ alerts, onInspectBucket }: OverspendAlert
   return (
     <section aria-label="Overspend diagnosis alerts" className="space-y-4">
       {alerts.map((alert) => {
-        const bucketLabel = BUCKET_DISPLAY_LABEL[alert.bucket];
+        const copy = SCOPE_COPY[alert.bucket];
 
         return (
           <article
@@ -56,13 +77,14 @@ export function OverspendAlertBanner({ alerts, onInspectBucket }: OverspendAlert
                       {alert.primaryDriver.title} — {formatINR(alert.primaryDriver.amount)}
                     </div>
                     <p className="mt-1 text-sm text-[#8A94A6] tabular-nums">
-                      Accounts for {alert.primaryDriver.sharePercent}% of total {bucketLabel} spend (
-                      {formatINR(alert.actual)}).
+                      {alert.bucket === 'total'
+                        ? `Accounts for ${alert.primaryDriver.sharePercent}% of ${copy.spendLabel} (${formatINR(alert.actual)}).`
+                        : `Accounts for ${alert.primaryDriver.sharePercent}% of total ${copy.spendLabel} (${formatINR(alert.actual)}).`}
                     </p>
                   </>
                 ) : (
                   <p className="mt-2 text-sm text-[#8A94A6]">
-                    No individual transactions recorded for {bucketLabel}.
+                    No individual transactions recorded for {copy.emptyLabel}.
                   </p>
                 )}
               </div>
@@ -88,7 +110,7 @@ export function OverspendAlertBanner({ alerts, onInspectBucket }: OverspendAlert
                 onClick={() => onInspectBucket(alert.bucket)}
                 className="inline-flex items-center justify-center gap-2 self-start rounded-full border border-[#FB7185]/35 bg-[#2A1520] px-5 py-2 text-sm font-semibold text-[#FB7185] transition hover:border-[#FB7185]/60 hover:bg-[#371B2A] sm:self-auto cursor-pointer"
               >
-                <span>Inspect {bucketLabel} Expenses</span>
+                <span>{copy.actionLabel}</span>
                 <ArrowRight className="h-4 w-4" />
               </button>
             </div>

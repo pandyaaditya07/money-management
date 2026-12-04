@@ -50,32 +50,27 @@ export function BucketSummaryGrid({ breakdown, splitRule }: BucketSummaryGridPro
         let barClasses: string;
         let percentClasses = 'text-[#8A94A6]';
 
-        if (meta.bucket === 'savings') {
-          if (summary.remaining > 0) {
-            pillText = `${formatINR(summary.remaining)} to goal`;
-            pillClasses = 'bg-[#1D2242] text-[#818CF8] border border-[#6366F1]/25';
-          } else if (summary.remaining === 0) {
-            pillText = 'Goal reached';
-            pillClasses = 'bg-[#0F312A] text-[#34D399] border border-[#10B981]/25';
-          } else {
-            pillText = `+${formatINR(Math.abs(summary.remaining))} ahead`;
-            pillClasses = 'bg-[#0F312A] text-[#34D399] border border-[#10B981]/25';
-          }
-          barClasses =
-            'bg-gradient-to-r from-[#6366F1] via-[#4F7DF3] to-[#38BDF8] shadow-[0_0_14px_rgba(56,189,248,0.28)]';
-        } else if (summary.isOverBudget) {
+        if (summary.isOverBudget) {
           pillText = `Over by ${formatINR(summary.overage)}`;
           pillClasses = 'bg-[#351722] text-[#FB7185] border border-[#F43F5E]/25';
           barClasses =
             'bg-gradient-to-r from-[#F43F5E] to-[#FB7185] shadow-[0_0_14px_rgba(244,63,94,0.35)]';
           percentClasses = 'text-[#FB7185] font-medium';
+        } else if (meta.bucket === 'savings') {
+          if (summary.remaining > 0) {
+            pillText = `${formatINR(summary.remaining)} to goal`;
+            pillClasses = 'bg-[#1D2242] text-[#818CF8] border border-[#6366F1]/25';
+          } else {
+            pillText = 'Goal reached';
+            pillClasses = 'bg-[#0F312A] text-[#34D399] border border-[#10B981]/25';
+          }
+          barClasses =
+            'bg-gradient-to-r from-[#6366F1] via-[#4F7DF3] to-[#38BDF8] shadow-[0_0_14px_rgba(56,189,248,0.28)]';
         } else {
           pillText = `${formatINR(summary.remaining)} left`;
           pillClasses = 'bg-[#0D2E27] text-[#34D399] border border-[#10B981]/25';
           barClasses =
-            meta.bucket === 'needs'
-              ? 'bg-gradient-to-r from-[#10B981] to-[#34D399] shadow-[0_0_12px_rgba(16,185,129,0.25)]'
-              : 'bg-gradient-to-r from-[#10B981] to-[#34D399] shadow-[0_0_12px_rgba(16,185,129,0.25)]';
+            'bg-gradient-to-r from-[#10B981] to-[#34D399] shadow-[0_0_12px_rgba(16,185,129,0.25)]';
         }
 
         return (
