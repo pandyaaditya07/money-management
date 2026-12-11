@@ -1,13 +1,20 @@
-import { Check, Cloud, LogIn, LogOut, Pencil, X } from 'lucide-react';
+import { Check, Clock, Cloud, LayoutDashboard, LogIn, LogOut, Pencil, TrendingUp, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { DEFAULT_SPLIT_RULE, type MonthlyIncome, type SplitRule } from '../types/budget.ts';
 import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
+import { formatLiveClockHeader } from '../utils/dateUtils.ts';
+
+export type AppTab = 'dashboard' | 'analytics';
 
 interface HeaderControlsProps {
   monthlyIncome: MonthlyIncome;
   splitRule: SplitRule;
   username: string | null;
   isSyncing?: boolean;
+  isEditingIncome: boolean;
+  activeTab: AppTab;
+  onChangeTab: (tab: AppTab) => void;
+  onEditingIncomeChange: (editing: boolean) => void;
   onUpdateIncome: (amount: number) => void;
   onUpdateSplitRule: (rule: SplitRule) => void;
   onOpenAuth: () => void;
@@ -25,18 +32,29 @@ export function HeaderControls({
   splitRule,
   username,
   isSyncing = false,
+  isEditingIncome,
+  activeTab,
+  onChangeTab,
+  onEditingIncomeChange,
   onUpdateIncome,
   onUpdateSplitRule,
   onOpenAuth,
   onSignOut,
 }: HeaderControlsProps) {
-  const [isEditingIncome, setIsEditingIncome] = useState(false);
+  const [now, setNow] = useState<Date>(() => new Date());
   const [incomeDraft, setIncomeDraft] = useState(String(monthlyIncome.amount));
   const incomeInputRef = useRef<HTMLInputElement>(null);
 
   const [isRuleOpen, setIsRuleOpen] = useState(false);
   const [draftRule, setDraftRule] = useState<SplitRule>(splitRule);
   const rulePopoverRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      setNow(new Date());
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     if (isEditingIncome) {
@@ -77,7 +95,7 @@ export function HeaderControls({
     } else {
       setIncomeDraft(String(monthlyIncome.amount));
     }
-    setIsEditingIncome(false);
+    onEditingIncomeChange(false);
   }
 
   function handleIncomeSubmit(event: FormEvent) {
@@ -87,7 +105,7 @@ export function HeaderControls({
 
   function cancelIncomeEdit() {
     setIncomeDraft(String(monthlyIncome.amount));
-    setIsEditingIncome(false);
+    onEditingIncomeChange(false);
   }
 
   const ruleTotal = draftRule.needs + draftRule.wants + draftRule.savings;
@@ -116,37 +134,80 @@ export function HeaderControls({
 
   return (
     <header className="space-y-4">
-      {/* Account & Cloud Sync Strip */}
-      <div className="flex flex-wrap items-center justify-end gap-2.5">
-        {username ? (
-          <>
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#E5E7EB]">
-              <Cloud
-                className={`h-3.5 w-3.5 ${
-                  isSyncing ? 'animate-pulse text-[#60A5FA]' : 'text-[#34D399]'
-                }`}
-              />
-              <span>Welcome, {username}</span>
-            </div>
-            <button
-              type="button"
-              onClick={onSignOut}
-              className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition hover:border-[#FB7185]/40 hover:text-[#FB7185] cursor-pointer"
-            >
-              <LogOut className="h-3.5 w-3.5" />
-              <span>Sign Out</span>
-            </button>
-          </>
-        ) : (
+      {/* Top Synced Clock, View Tabs & Account Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          aria-label="Current date and 24-hour time"
+          className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#CBD5E1] tabular-nums"
+        >
+          <Clock className="h-3.5 w-3.5 text-[#60A5FA]" />
+          <span>{formatLiveClockHeader(now)}</span>
+        </div>
+
+        {/* Segmented Tab Switcher: Dashboard | Analytics */}
+        <nav
+          aria-label="Primary view switcher"
+          className="order-3 flex w-full items-center rounded-full border border-white/[0.08] bg-[#12151E] p-1 sm:order-2 sm:w-auto"
+        >
           <button
             type="button"
-            onClick={onOpenAuth}
-            className="inline-flex items-center gap-2 rounded-full border border-[#3B82F6]/40 bg-[#142038] px-4 py-1.5 text-xs font-semibold text-[#60A5FA] transition hover:border-[#60A5FA]/70 hover:bg-[#1B2A4A] cursor-pointer"
+            onClick={() => onChangeTab('dashboard')}
+            aria-current={activeTab === 'dashboard' ? 'page' : undefined}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:flex-initial cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'bg-[#1B2A4A] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.45)]'
+                : 'text-[#8A94A6] hover:text-white'
+            }`}
           >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>Sign In / Register</span>
+            <LayoutDashboard className="h-3.5 w-3.5" />
+            <span>Dashboard</span>
           </button>
-        )}
+          <button
+            type="button"
+            onClick={() => onChangeTab('analytics')}
+            aria-current={activeTab === 'analytics' ? 'page' : undefined}
+            className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-semibold transition sm:flex-initial cursor-pointer ${
+              activeTab === 'analytics'
+                ? 'bg-[#1B2A4A] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.45)]'
+                : 'text-[#8A94A6] hover:text-white'
+            }`}
+          >
+            <TrendingUp className="h-3.5 w-3.5" />
+            <span>Analytics</span>
+          </button>
+        </nav>
+
+        <div className="order-2 flex flex-wrap items-center gap-2.5 sm:order-3">
+          {username ? (
+            <>
+              <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#E5E7EB]">
+                <Cloud
+                  className={`h-3.5 w-3.5 ${
+                    isSyncing ? 'animate-pulse text-[#60A5FA]' : 'text-[#34D399]'
+                  }`}
+                />
+                <span>Welcome, {username}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onSignOut}
+                className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#9CA3AF] transition hover:border-[#FB7185]/40 hover:text-[#FB7185] cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+                <span>Sign Out</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              onClick={onOpenAuth}
+              className="inline-flex items-center gap-2 rounded-full border border-[#3B82F6]/40 bg-[#142038] px-4 py-1.5 text-xs font-semibold text-[#60A5FA] transition hover:border-[#60A5FA]/70 hover:bg-[#1B2A4A] cursor-pointer"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>Sign In / Register</span>
+            </button>
+          )}
+        </div>
       </div>
 
       <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
@@ -204,7 +265,7 @@ export function HeaderControls({
               type="button"
               onClick={() => {
                 setIncomeDraft(String(monthlyIncome.amount));
-                setIsEditingIncome(true);
+                onEditingIncomeChange(true);
               }}
               className="mt-0.5 flex items-center gap-3 text-left cursor-pointer group"
               title="Click to edit monthly income"

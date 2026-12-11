@@ -5,17 +5,21 @@ import {
   type BucketSummary,
   type BucketTargets,
   type BucketType,
+  type MonthlyBudgetConfig,
   type MonthlyIncome,
+  type MultiMonthBudgetState,
   type OverspendAlert,
   type OverspendDriver,
   type SplitRule,
   type Transaction,
 } from '../types/budget.ts';
+import { getMonthYearKey } from './dateUtils.ts';
 
 /**
- * localStorage key used to persist the guest user's income, split rule, and transactions.
+ * localStorage keys used to persist guest budgets (v3 multi-month, v2 legacy single-month).
  */
 export const BUDGET_STORAGE_KEY = 'money_management_budget_state_v2';
+export const BUDGET_MULTI_MONTH_STORAGE_KEY = 'money_management_budget_state_v3';
 
 /**
  * Default zero-state monthly income (₹0) for newly registered or first-time users.
@@ -43,7 +47,7 @@ export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     amount: 21500,
     bucket: 'needs',
     category: 'Fixed Essential',
-    date: '2026-12-01',
+    date: '2026-12-01T09:15:00',
   },
   {
     id: '11111111-1111-4111-8111-111111111102',
@@ -51,7 +55,7 @@ export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     amount: 17000,
     bucket: 'savings',
     category: 'Auto-Invest',
-    date: '2026-12-02',
+    date: '2026-12-02T10:30:00',
   },
   {
     id: '11111111-1111-4111-8111-111111111103',
@@ -59,7 +63,7 @@ export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     amount: 12000,
     bucket: 'needs',
     category: 'Household',
-    date: '2026-12-03',
+    date: '2026-12-03T18:45:00',
   },
   {
     id: '11111111-1111-4111-8111-111111111104',
@@ -67,7 +71,7 @@ export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     amount: 4200,
     bucket: 'wants',
     category: 'Dining Out',
-    date: '2026-12-03',
+    date: '2026-12-03T21:10:00',
   },
   {
     id: '11111111-1111-4111-8111-111111111105',
@@ -75,7 +79,7 @@ export const DEMO_TRANSACTIONS: readonly Readonly<Transaction>[] = [
     amount: 5300,
     bucket: 'wants',
     category: 'Lifestyle',
-    date: '2026-12-04',
+    date: '2026-12-04T15:20:00',
   },
 ];
 
@@ -86,16 +90,38 @@ const BUCKET_LABELS: Record<BucketType, string> = {
 };
 
 const inrFormatter = new Intl.NumberFormat('en-IN', {
-  maximumFractionDigits: 0,
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
 });
 
 /**
- * Formats a numeric rupee amount using Indian numbering separators (e.g., `₹33,500`).
+ * Formats a numeric rupee amount using Indian numbering separators while
+ * preserving up to three decimal places (e.g., `₹33,500`, `₹19.235`).
  */
 export function formatINR(amount: number): string {
-  const safeAmount = Number.isFinite(amount) ? Math.round(amount) : 0;
+  const safeAmount = Number.isFinite(amount) ? amount : 0;
   const sign = safeAmount < 0 ? '-' : '';
   return `${sign}₹${inrFormatter.format(Math.abs(safeAmount))}`;
+}
+
+/**
+ * Strips currency symbols, grouping commas, and whitespace from a raw amount
+ * entry so only the numeric value remains.
+ */
+export function sanitizeAmountInput(raw: string): string {
+  return raw
+    .replace(/(₹|rs\.?|inr|\/-)/gi, '')
+    .replace(/,/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+/**
+ * Parses a raw rupee amount entry (optionally containing symbols or commas)
+ * into a finite number. Returns `NaN` for invalid input.
+ */
+export function parseAmountInput(raw: string): number {
+  return Number(sanitizeAmountInput(raw));
 }
 
 /**
@@ -185,6 +211,22 @@ export function calculateAllBucketSummaries(
     wants: calculateBucketSummary('wants', targets.wantsTarget, transactions),
     savings: calculateBucketSummary('savings', targets.savingsTarget, transactions),
   };
+}
+
+/**
+ * Calculates overall Available Balance strictly as:
+ * `Monthly Income - (Needs Spent + Wants Spent + Savings & Investments Allocated)`.
+ */
+export function calculateAvailableBalance(
+  monthlyIncome: MonthlyIncome | number,
+  transactions: readonly Transaction[],
+): number {
+  const income = resolveIncomeAmount(monthlyIncome);
+  const totalOutflow = transactions.reduce(
+    (sum, tx) => sum + sanitizeNonNegative(tx.amount),
+    0,
+  );
+  return income - totalOutflow;
 }
 
 /**
@@ -589,8 +631,177 @@ export function clearLocalBudgetState(
 
   try {
     storage.removeItem(BUDGET_STORAGE_KEY);
+    storage.removeItem(BUDGET_MULTI_MONTH_STORAGE_KEY);
   } catch {
     // Ignore storage errors.
+  }
+}
+
+/**
+ * Finds the most recent configured month strictly earlier than `targetMonth` (`YYYY-MM`).
+ */
+export function findPreviousMonthBudget(
+  budgetsByMonth: Record<string, MonthlyBudgetConfig>,
+  targetMonth: string,
+): { monthYear: string; config: MonthlyBudgetConfig } | null {
+  const previousKeys = Object.keys(budgetsByMonth)
+    .filter((key) => /^\d{4}-\d{2}$/.test(key) && key < targetMonth)
+    .sort((a, b) => b.localeCompare(a));
+
+  const latestKey = previousKeys[0];
+  if (!latestKey) {
+    return null;
+  }
+
+  const config = budgetsByMonth[latestKey];
+  return config ? { monthYear: latestKey, config } : null;
+}
+
+/**
+ * Creates a fresh zero-state multi-month workspace initialized for `initialMonth`.
+ */
+export function getZeroMultiMonthState(
+  initialMonth: string = getMonthYearKey(),
+): MultiMonthBudgetState {
+  return {
+    budgetsByMonth: {
+      [initialMonth]: {
+        monthlyIncome: { ...DEFAULT_MONTHLY_INCOME },
+        splitRule: { ...DEFAULT_SPLIT_RULE },
+      },
+    },
+    transactions: [],
+  };
+}
+
+/**
+ * Creates the ₹60,000 December 2026 demo dataset in multi-month format.
+ */
+export function getDemoMultiMonthState(): MultiMonthBudgetState {
+  const demo = getDemoSeedData();
+  return {
+    budgetsByMonth: {
+      '2026-12': {
+        monthlyIncome: demo.monthlyIncome,
+        splitRule: demo.splitRule,
+      },
+    },
+    transactions: demo.transactions,
+  };
+}
+
+function isValidMonthlyBudgetConfig(value: unknown): value is MonthlyBudgetConfig {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<MonthlyBudgetConfig>;
+  return (
+    !!candidate.monthlyIncome &&
+    typeof candidate.monthlyIncome === 'object' &&
+    typeof candidate.monthlyIncome.amount === 'number' &&
+    Number.isFinite(candidate.monthlyIncome.amount) &&
+    !!candidate.splitRule &&
+    typeof candidate.splitRule === 'object' &&
+    typeof candidate.splitRule.needs === 'number' &&
+    typeof candidate.splitRule.wants === 'number' &&
+    typeof candidate.splitRule.savings === 'number'
+  );
+}
+
+function isValidMultiMonthBudgetState(value: unknown): value is MultiMonthBudgetState {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Partial<MultiMonthBudgetState>;
+
+  if (!candidate.budgetsByMonth || typeof candidate.budgetsByMonth !== 'object') {
+    return false;
+  }
+
+  const validMonths = Object.entries(candidate.budgetsByMonth).every(
+    ([key, cfg]) => /^\d{4}-\d{2}$/.test(key) && isValidMonthlyBudgetConfig(cfg),
+  );
+
+  const validTransactions =
+    Array.isArray(candidate.transactions) &&
+    candidate.transactions.every(
+      (tx) =>
+        !!tx &&
+        typeof tx === 'object' &&
+        typeof tx.id === 'string' &&
+        typeof tx.title === 'string' &&
+        typeof tx.amount === 'number' &&
+        (tx.bucket === 'needs' || tx.bucket === 'wants' || tx.bucket === 'savings') &&
+        typeof tx.category === 'string' &&
+        typeof tx.date === 'string',
+    );
+
+  return validMonths && validTransactions;
+}
+
+/**
+ * Loads multi-month guest state from `localStorage` (migrating legacy v2 single-month
+ * state into the current month if present).
+ */
+export function loadMultiMonthBudgetState(
+  initialMonth: string = getMonthYearKey(),
+  storage: Pick<Storage, 'getItem' | 'setItem'> | null = getSafeLocalStorage(),
+): MultiMonthBudgetState {
+  if (!storage) {
+    return getZeroMultiMonthState(initialMonth);
+  }
+
+  try {
+    const rawV3 = storage.getItem(BUDGET_MULTI_MONTH_STORAGE_KEY);
+    if (rawV3) {
+      const parsed: unknown = JSON.parse(rawV3);
+      if (isValidMultiMonthBudgetState(parsed)) {
+        return parsed;
+      }
+    }
+
+    // Migrate legacy v2 single-month local state if available
+    const rawV2 = storage.getItem(BUDGET_STORAGE_KEY);
+    if (rawV2) {
+      const parsedV2: unknown = JSON.parse(rawV2);
+      if (isValidBudgetState(parsedV2)) {
+        const migrated: MultiMonthBudgetState = {
+          budgetsByMonth: {
+            [initialMonth]: {
+              monthlyIncome: parsedV2.monthlyIncome,
+              splitRule: parsedV2.splitRule,
+            },
+          },
+          transactions: parsedV2.transactions,
+        };
+        storage.setItem(BUDGET_MULTI_MONTH_STORAGE_KEY, JSON.stringify(migrated));
+        return migrated;
+      }
+    }
+  } catch {
+    // Ignore parse/storage errors and fall back to zero state.
+  }
+
+  const zeroState = getZeroMultiMonthState(initialMonth);
+  try {
+    storage.setItem(BUDGET_MULTI_MONTH_STORAGE_KEY, JSON.stringify(zeroState));
+  } catch {
+    // Ignore storage write errors.
+  }
+  return zeroState;
+}
+
+/**
+ * Persists multi-month guest state to `localStorage`.
+ */
+export function saveMultiMonthBudgetState(
+  state: MultiMonthBudgetState,
+  storage: Pick<Storage, 'setItem'> | null = getSafeLocalStorage(),
+): void {
+  if (!storage) {
+    return;
+  }
+
+  try {
+    storage.setItem(BUDGET_MULTI_MONTH_STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore storage write quota/privacy errors.
   }
 }
 

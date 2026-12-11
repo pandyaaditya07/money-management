@@ -41,8 +41,10 @@ export interface Transaction {
   amount: number;
   bucket: BucketType;
   category: string;
-  /** ISO calendar date string (YYYY-MM-DD). */
+  /** ISO calendar date ('YYYY-MM-DD') or full ISO-8601 timestamp ('YYYY-MM-DDTHH:MM:SS.sssZ'). */
   date: string;
+  /** Optional database creation timestamp used as time fallback for legacy date-only rows. */
+  createdAt?: string;
 }
 
 /**
@@ -110,10 +112,26 @@ export interface OverspendAlert {
 }
 
 /**
- * Persisted application budget state.
+ * Per-month income and split rule settings keyed by `YYYY-MM` (e.g., `'2026-12'`).
+ */
+export interface MonthlyBudgetConfig {
+  monthlyIncome: MonthlyIncome;
+  splitRule: SplitRule;
+}
+
+/**
+ * Single-month budget snapshot used by calculation helpers.
  */
 export interface BudgetState {
   monthlyIncome: MonthlyIncome;
   splitRule: SplitRule;
+  transactions: Transaction[];
+}
+
+/**
+ * Multi-month persisted application state storing budgets per `YYYY-MM` and all transactions.
+ */
+export interface MultiMonthBudgetState {
+  budgetsByMonth: Record<string, MonthlyBudgetConfig>;
   transactions: Transaction[];
 }

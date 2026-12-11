@@ -1,9 +1,28 @@
+import { Calendar, Clock } from 'lucide-react';
 import { useRef, useState, type FormEvent } from 'react';
+import { useNow } from '../hooks/useNow.ts';
 import type { BucketType, SplitRule, Transaction } from '../types/budget.ts';
+import { parseAmountInput } from '../utils/budgetEngine.ts';
+import {
+  combineDateAndTimeToIso,
+  getLocalDateKey,
+  getLocalTime24,
+  getMonthYearKey,
+  isFutureDateKey,
+  isValidTime24,
+} from '../utils/dateUtils.ts';
+
+const DESCRIPTION_REQUIRED_MESSAGE =
+  'Please enter a description or place before adding an entry.';
 
 interface QuickExpenseLoggerProps {
   splitRule: SplitRule;
+  selectedMonth: string;
+  selectedDate: string | null;
   onAddTransaction: (tx: Omit<Transaction, 'id'>) => void;
+  onBlockedFutureDate: () => void;
+  onEntryLogged: (message: string) => void;
+  onValidationError: (message: string) => void;
 }
 
 const BUCKET_OPTIONS: readonly {
@@ -30,6 +49,21 @@ const BUCKET_OPTIONS: readonly {
       'border-[#818CF8]/45 bg-[#1D2242] text-[#818CF8] shadow-[inset_0_0_12px_rgba(99,102,241,0.16)]',
   },
 ];
+
+const BUCKET_CONFIRMATION_LABEL: Record<BucketType, string> = {
+  needs: 'Needs',
+  wants: 'Wants',
+  savings: 'Savings & Investments',
+};
+
+const confirmationAmountFormatter = new Intl.NumberFormat('en-IN', {
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 3,
+});
+
+function formatConfirmationAmount(value: number): string {
+  return `${confirmationAmountFormatter.format(value)}₹`;
+}
 
 function inferCategory(title: string, bucket: BucketType): string {
   const lower = title.toLowerCase();
@@ -59,26 +93,60 @@ function inferCategory(title: string, bucket: BucketType): string {
   return 'Discretionary';
 }
 
-function getTodayIsoDate(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+function formatTimeDraft(raw: string): string {
+  const digitsAndColon = raw.replace(/[^0-9:]/g, '');
+  if (/^\d{4}$/.test(digitsAndColon)) {
+    return `${digitsAndColon.slice(0, 2)}:${digitsAndColon.slice(2)}`;
+  }
+  return digitsAndColon.slice(0, 5);
 }
 
-export function QuickExpenseLogger({ splitRule, onAddTransaction }: QuickExpenseLoggerProps) {
+export function QuickExpenseLogger({
+  splitRule,
+  selectedMonth,
+  selectedDate,
+  onAddTransaction,
+  onBlockedFutureDate,
+  onEntryLogged,
+  onValidationError,
+}: QuickExpenseLoggerProps) {
   const [amountInput, setAmountInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
   const [bucket, setBucket] = useState<BucketType>('needs');
+  const [customDate, setCustomDate] = useState<string | null>(null);
+  const [customTime, setCustomTime] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const amountRef = useRef<HTMLInputElement>(null);
+
+  const now = useNow();
+  const todayKey = getLocalDateKey(now);
+  const isViewingCurrentMonth = selectedMonth === getMonthYearKey(now);
+  const monthMinDate = `${selectedMonth}-01`;
+
+  const defaultDate =
+    selectedDate && selectedDate.startsWith(selectedMonth)
+      ? selectedDate
+      : isViewingCurrentMonth
+        ? getLocalDateKey()
+        : monthMinDate;
+
+  const defaultTime = isViewingCurrentMonth ? getLocalTime24() : '12:00';
+
+  const effectiveDate =
+    customDate && customDate.startsWith(selectedMonth) ? customDate : defaultDate;
+  const effectiveTime = customTime ?? defaultTime;
 
   function handleSubmit(event: FormEvent) {
     event.preventDefault();
 
-    const parsedAmount = Math.round(Number(amountInput));
+    const parsedAmount = parseAmountInput(amountInput);
     const trimmedTitle = titleInput.trim();
+    const trimmedTime = effectiveTime.trim();
+
+    if (isFutureDateKey(effectiveDate, now)) {
+      onBlockedFutureDate();
+      return;
+    }
 
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       setErrorMessage('Enter a valid amount greater than ₹0.');
@@ -87,20 +155,37 @@ export function QuickExpenseLogger({ splitRule, onAddTransaction }: QuickExpense
     }
 
     if (!trimmedTitle) {
-      setErrorMessage('Enter a short description for this entry.');
+      onValidationError(DESCRIPTION_REQUIRED_MESSAGE);
       return;
     }
 
+    if (!effectiveDate.startsWith(selectedMonth)) {
+      setErrorMessage(`Please pick a date inside ${selectedMonth}.`);
+      return;
+    }
+
+    if (!isValidTime24(trimmedTime)) {
+      setErrorMessage('Enter a valid 24-hour time in HH:MM format (00:00 – 23:59).');
+      return;
+    }
+
+    const category = inferCategory(trimmedTitle, bucket);
     onAddTransaction({
       title: trimmedTitle,
       amount: parsedAmount,
       bucket,
-      category: inferCategory(trimmedTitle, bucket),
-      date: getTodayIsoDate(),
+      category,
+      date: combineDateAndTimeToIso(effectiveDate, trimmedTime),
     });
+
+    onEntryLogged(
+      `Entered ${formatConfirmationAmount(parsedAmount)} in ${trimmedTitle} on ${BUCKET_CONFIRMATION_LABEL[bucket]}.`,
+    );
 
     setAmountInput('');
     setTitleInput('');
+    setCustomDate(null);
+    setCustomTime(null);
     setErrorMessage(null);
     amountRef.current?.focus();
   }
@@ -123,75 +208,117 @@ export function QuickExpenseLogger({ splitRule, onAddTransaction }: QuickExpense
         </span>
       </div>
 
-      <form
-        onSubmit={handleSubmit}
-        className="mt-4 flex flex-col gap-3 lg:flex-row lg:items-center"
-      >
-        {/* Amount input */}
-        <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#0B0D14] px-3.5 py-2.5 focus-within:border-[#3B82F6]/60 lg:w-40">
-          <span className="mr-2 text-sm font-medium text-[#6B7280]">₹</span>
+      <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+        <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+          {/* Amount input */}
+          <div className="flex items-center rounded-xl border border-white/[0.08] bg-[#0B0D14] px-3.5 py-2.5 focus-within:border-[#3B82F6]/60 lg:w-40">
+            <span className="mr-2 text-sm font-medium text-[#6B7280]">₹</span>
+            <input
+              ref={amountRef}
+              type="text"
+              inputMode="decimal"
+              placeholder="450"
+              aria-label="Amount in rupees"
+              value={amountInput}
+              onChange={(e) => {
+                setAmountInput(e.target.value);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              className="w-full bg-transparent text-sm font-semibold text-white tabular-nums placeholder:text-[#4B5563] outline-none"
+            />
+          </div>
+
+          {/* Description input */}
           <input
-            ref={amountRef}
-            type="number"
-            min={1}
-            step={1}
-            placeholder="450"
-            aria-label="Amount in rupees"
-            value={amountInput}
+            type="text"
+            placeholder="Description / place"
+            aria-label="Expense or allocation description"
+            value={titleInput}
             onChange={(e) => {
-              setAmountInput(e.target.value);
+              setTitleInput(e.target.value);
               if (errorMessage) setErrorMessage(null);
             }}
-            className="w-full bg-transparent text-sm font-semibold text-white tabular-nums placeholder:text-[#4B5563] outline-none"
+            className="flex-1 rounded-xl border border-white/[0.08] bg-[#0B0D14] px-4 py-2.5 text-sm text-white placeholder:text-[#6B7280] outline-none focus:border-[#3B82F6]/60"
           />
+
+          {/* Bucket segmented selector */}
+          <div
+            role="group"
+            aria-label="Budget bucket"
+            className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D14] p-1"
+          >
+            {BUCKET_OPTIONS.map((option) => {
+              const isSelected = bucket === option.value;
+              return (
+                <button
+                  key={option.value}
+                  type="button"
+                  aria-pressed={isSelected}
+                  onClick={() => setBucket(option.value)}
+                  className={`flex-1 rounded-full border px-4 py-1.5 text-xs font-semibold transition sm:flex-initial cursor-pointer ${
+                    isSelected
+                      ? option.activeClasses
+                      : 'border-transparent text-[#8A94A6] hover:text-white'
+                  }`}
+                >
+                  {option.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Submit button */}
+          <button
+            type="submit"
+            className="shrink-0 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(37,99,235,0.45)] transition hover:bg-[#1D4ED8] active:scale-[0.99] cursor-pointer"
+          >
+            + Add Entry
+          </button>
         </div>
 
-        {/* Description input */}
-        <input
-          type="text"
-          placeholder="D-Mart Weekly Groceries"
-          aria-label="Expense or allocation description"
-          value={titleInput}
-          onChange={(e) => {
-            setTitleInput(e.target.value);
-            if (errorMessage) setErrorMessage(null);
-          }}
-          className="flex-1 rounded-xl border border-white/[0.08] bg-[#0B0D14] px-4 py-2.5 text-sm text-white placeholder:text-[#6B7280] outline-none focus:border-[#3B82F6]/60"
-        />
+        {/* Custom Date & 24-Hour Time Picker Row */}
+        <div className="flex flex-wrap items-center gap-3 text-xs">
+          <label className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0B0D14] px-3 py-1.5 text-[#9CA3AF] focus-within:border-[#3B82F6]/60">
+            <Calendar className="h-3.5 w-3.5 text-[#60A5FA]" />
+            <span className="text-[11px] font-medium text-[#8A94A6]">Date</span>
+            <input
+              type="date"
+              min={monthMinDate}
+              max={todayKey}
+              aria-label="Transaction date"
+              value={effectiveDate}
+              onChange={(e) => {
+                const nextDate = e.target.value;
+                if (isFutureDateKey(nextDate, now)) {
+                  onBlockedFutureDate();
+                  e.currentTarget.value = effectiveDate;
+                  return;
+                }
+                setCustomDate(nextDate);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              className="bg-transparent text-xs font-semibold text-white tabular-nums outline-none [color-scheme:dark]"
+            />
+          </label>
 
-        {/* Bucket segmented selector */}
-        <div
-          role="group"
-          aria-label="Budget bucket"
-          className="flex items-center rounded-full border border-white/[0.08] bg-[#0B0D14] p-1"
-        >
-          {BUCKET_OPTIONS.map((option) => {
-            const isSelected = bucket === option.value;
-            return (
-              <button
-                key={option.value}
-                type="button"
-                aria-pressed={isSelected}
-                onClick={() => setBucket(option.value)}
-                className={`flex-1 rounded-full border px-4 py-1.5 text-xs font-semibold transition sm:flex-initial cursor-pointer ${
-                  isSelected
-                    ? option.activeClasses
-                    : 'border-transparent text-[#8A94A6] hover:text-white'
-                }`}
-              >
-                {option.label}
-              </button>
-            );
-          })}
+          <label className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#0B0D14] px-3 py-1.5 text-[#9CA3AF] focus-within:border-[#3B82F6]/60">
+            <Clock className="h-3.5 w-3.5 text-[#60A5FA]" />
+            <span className="text-[11px] font-medium text-[#8A94A6]">Time (24h)</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              maxLength={5}
+              placeholder="16:50"
+              aria-label="Transaction 24-hour time"
+              value={effectiveTime}
+              onChange={(e) => {
+                setCustomTime(formatTimeDraft(e.target.value));
+                if (errorMessage) setErrorMessage(null);
+              }}
+              className="w-14 bg-transparent text-center text-xs font-semibold text-white tabular-nums placeholder:text-[#4B5563] outline-none"
+            />
+          </label>
         </div>
-
-        {/* Submit button */}
-        <button
-          type="submit"
-          className="shrink-0 rounded-xl bg-[#2563EB] px-5 py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(37,99,235,0.45)] transition hover:bg-[#1D4ED8] active:scale-[0.99] cursor-pointer"
-        >
-          + Add Entry
-        </button>
       </form>
 
       {errorMessage && (

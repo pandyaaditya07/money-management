@@ -1,16 +1,19 @@
 import type { User } from '@supabase/supabase-js';
 import {
   DEFAULT_SPLIT_RULE,
-  type BudgetState,
   type BucketType,
+  type MonthlyBudgetConfig,
+  type MultiMonthBudgetState,
   type SplitRule,
   type Transaction,
 } from '../types/budget.ts';
-import { getZeroBudgetState } from '../utils/budgetEngine.ts';
+import { getZeroMultiMonthState } from '../utils/budgetEngine.ts';
+import { getMonthYearKey } from '../utils/dateUtils.ts';
 import { supabase } from './supabase.ts';
 
 interface UserBudgetRow {
   user_id: string;
+  month_year: string | null;
   username: string | null;
   monthly_income: number | string;
   needs_pct: number;
@@ -26,6 +29,7 @@ interface TransactionRow {
   bucket: BucketType;
   category: string | null;
   date: string;
+  created_at?: string | null;
 }
 
 export function resolveDisplayUsername(user: User | null): string {
@@ -44,34 +48,39 @@ export function resolveDisplayUsername(user: User | null): string {
 }
 
 /**
- * Loads the authenticated user's personal budget & transactions from Supabase.
- * If this is their first sign-in, initializes a fresh `₹0` `50/20/30` row in `user_budgets`.
+ * Loads all monthly budget configurations and transactions for the authenticated user.
+ * Preserves existing `'2026-12'` rows and initializes a fresh zero-state month row if
+ * this is the user's very first sign-in.
  */
-export async function fetchOrCreateUserBudgetState(user: User): Promise<BudgetState> {
+export async function fetchOrCreateUserWorkspaceState(
+  user: User,
+  defaultMonth: string = getMonthYearKey(),
+): Promise<MultiMonthBudgetState> {
   if (!supabase) {
-    return getZeroBudgetState();
+    return getZeroMultiMonthState(defaultMonth);
   }
 
   const displayName = resolveDisplayUsername(user);
 
-  const { data: budgetRow, error: budgetError } = await supabase
+  const { data: budgetRows, error: budgetError } = await supabase
     .from('user_budgets')
-    .select('user_id, username, monthly_income, needs_pct, wants_pct, savings_pct')
+    .select('user_id, month_year, username, monthly_income, needs_pct, wants_pct, savings_pct')
     .eq('user_id', user.id)
-    .maybeSingle<UserBudgetRow>();
+    .returns<UserBudgetRow[]>();
 
   if (budgetError) {
     throw budgetError;
   }
 
-  let resolvedBudget = budgetRow;
+  const budgetsByMonth: Record<string, MonthlyBudgetConfig> = {};
 
-  if (!resolvedBudget) {
+  if (!budgetRows || budgetRows.length === 0) {
     const { data: insertedRow, error: insertError } = await supabase
       .from('user_budgets')
       .upsert(
         {
           user_id: user.id,
+          month_year: defaultMonth,
           username: displayName,
           monthly_income: 0,
           needs_pct: DEFAULT_SPLIT_RULE.needs,
@@ -79,21 +88,50 @@ export async function fetchOrCreateUserBudgetState(user: User): Promise<BudgetSt
           savings_pct: DEFAULT_SPLIT_RULE.savings,
           updated_at: new Date().toISOString(),
         },
-        { onConflict: 'user_id' },
+        { onConflict: 'user_id,month_year' },
       )
-      .select('user_id, username, monthly_income, needs_pct, wants_pct, savings_pct')
+      .select('user_id, month_year, username, monthly_income, needs_pct, wants_pct, savings_pct')
       .single<UserBudgetRow>();
 
     if (insertError) {
       throw insertError;
     }
 
-    resolvedBudget = insertedRow;
+    const parsedIncome = Number(insertedRow.monthly_income);
+    budgetsByMonth[insertedRow.month_year || defaultMonth] = {
+      monthlyIncome: {
+        amount: Number.isFinite(parsedIncome) && parsedIncome >= 0 ? parsedIncome : 0,
+        currency: 'INR',
+      },
+      splitRule: {
+        needs: Number(insertedRow.needs_pct) || DEFAULT_SPLIT_RULE.needs,
+        wants: Number(insertedRow.wants_pct) || DEFAULT_SPLIT_RULE.wants,
+        savings: Number(insertedRow.savings_pct) || DEFAULT_SPLIT_RULE.savings,
+      },
+    };
+  } else {
+    for (const row of budgetRows) {
+      const monthKey = row.month_year && /^\d{4}-\d{2}$/.test(row.month_year)
+        ? row.month_year
+        : '2026-12';
+      const parsedIncome = Number(row.monthly_income);
+      budgetsByMonth[monthKey] = {
+        monthlyIncome: {
+          amount: Number.isFinite(parsedIncome) && parsedIncome >= 0 ? parsedIncome : 0,
+          currency: 'INR',
+        },
+        splitRule: {
+          needs: Number(row.needs_pct ?? DEFAULT_SPLIT_RULE.needs),
+          wants: Number(row.wants_pct ?? DEFAULT_SPLIT_RULE.wants),
+          savings: Number(row.savings_pct ?? DEFAULT_SPLIT_RULE.savings),
+        },
+      };
+    }
   }
 
   const { data: txRows, error: txError } = await supabase
     .from('transactions')
-    .select('id, user_id, title, amount, bucket, category, date')
+    .select('id, user_id, title, amount, bucket, category, date, created_at')
     .eq('user_id', user.id)
     .order('created_at', { ascending: false })
     .returns<TransactionRow[]>();
@@ -102,13 +140,6 @@ export async function fetchOrCreateUserBudgetState(user: User): Promise<BudgetSt
     throw txError;
   }
 
-  const parsedIncome = Number(resolvedBudget.monthly_income);
-  const splitRule: SplitRule = {
-    needs: Number(resolvedBudget.needs_pct) || DEFAULT_SPLIT_RULE.needs,
-    wants: Number(resolvedBudget.wants_pct) || DEFAULT_SPLIT_RULE.wants,
-    savings: Number(resolvedBudget.savings_pct) || DEFAULT_SPLIT_RULE.savings,
-  };
-
   const transactions: Transaction[] = (txRows ?? []).map((row) => ({
     id: row.id,
     title: row.title,
@@ -116,20 +147,18 @@ export async function fetchOrCreateUserBudgetState(user: User): Promise<BudgetSt
     bucket: row.bucket,
     category: row.category ?? '',
     date: row.date,
+    createdAt: row.created_at ?? undefined,
   }));
 
   return {
-    monthlyIncome: {
-      amount: Number.isFinite(parsedIncome) && parsedIncome >= 0 ? parsedIncome : 0,
-      currency: 'INR',
-    },
-    splitRule,
+    budgetsByMonth,
     transactions,
   };
 }
 
 export async function upsertUserBudgetSettings(
   userId: string,
+  monthYear: string,
   username: string,
   monthlyIncome: number,
   splitRule: SplitRule,
@@ -139,6 +168,7 @@ export async function upsertUserBudgetSettings(
   const { error } = await supabase.from('user_budgets').upsert(
     {
       user_id: userId,
+      month_year: monthYear,
       username,
       monthly_income: monthlyIncome,
       needs_pct: splitRule.needs,
@@ -146,7 +176,7 @@ export async function upsertUserBudgetSettings(
       savings_pct: splitRule.savings,
       updated_at: new Date().toISOString(),
     },
-    { onConflict: 'user_id' },
+    { onConflict: 'user_id,month_year' },
   );
 
   if (error) {
@@ -206,34 +236,57 @@ export async function deleteUserTransaction(userId: string, txId: string): Promi
   }
 }
 
-export async function replaceUserBudgetState(
+/**
+ * Replaces the user's cloud budget & transaction state (used for Load Demo Data / Clear All Data).
+ */
+export async function replaceUserWorkspaceState(
   userId: string,
   username: string,
-  state: BudgetState,
+  state: MultiMonthBudgetState,
 ): Promise<void> {
   if (!supabase) return;
 
-  await upsertUserBudgetSettings(
-    userId,
-    username,
-    state.monthlyIncome.amount,
-    state.splitRule,
-  );
+  const { error: deleteBudgetsError } = await supabase
+    .from('user_budgets')
+    .delete()
+    .eq('user_id', userId);
 
-  const { error: deleteError } = await supabase
+  if (deleteBudgetsError) {
+    throw deleteBudgetsError;
+  }
+
+  const budgetRows = Object.entries(state.budgetsByMonth).map(([monthYear, cfg]) => ({
+    user_id: userId,
+    month_year: monthYear,
+    username,
+    monthly_income: cfg.monthlyIncome.amount,
+    needs_pct: cfg.splitRule.needs,
+    wants_pct: cfg.splitRule.wants,
+    savings_pct: cfg.splitRule.savings,
+    updated_at: new Date().toISOString(),
+  }));
+
+  if (budgetRows.length > 0) {
+    const { error: upsertError } = await supabase.from('user_budgets').insert(budgetRows);
+    if (upsertError) {
+      throw upsertError;
+    }
+  }
+
+  const { error: deleteTxError } = await supabase
     .from('transactions')
     .delete()
     .eq('user_id', userId);
 
-  if (deleteError) {
-    throw deleteError;
+  if (deleteTxError) {
+    throw deleteTxError;
   }
 
   if (state.transactions.length === 0) {
     return;
   }
 
-  const rows = state.transactions.map((tx) => ({
+  const txRows = state.transactions.map((tx) => ({
     id: tx.id,
     user_id: userId,
     title: tx.title,
@@ -243,8 +296,8 @@ export async function replaceUserBudgetState(
     date: tx.date,
   }));
 
-  const { error: insertError } = await supabase.from('transactions').insert(rows);
-  if (insertError) {
-    throw insertError;
+  const { error: insertTxError } = await supabase.from('transactions').insert(txRows);
+  if (insertTxError) {
+    throw insertTxError;
   }
 }

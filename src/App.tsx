@@ -1,37 +1,54 @@
 import type { User } from '@supabase/supabase-js';
-import { AlertCircle, X } from 'lucide-react';
+import { AlertCircle, Loader2, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityFeed, type ActivityFilter } from './components/ActivityFeed.tsx';
+import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
+import { AvailableBalanceCard } from './components/AvailableBalanceCard.tsx';
 import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
-import { HeaderControls } from './components/HeaderControls.tsx';
+import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx';
+import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
+import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
+import { MonthRolloverModal } from './components/MonthRolloverModal.tsx';
 import { OverspendAlertBanner } from './components/OverspendAlertBanner.tsx';
 import { QuickExpenseLogger } from './components/QuickExpenseLogger.tsx';
 import {
   deleteUserTransaction,
-  fetchOrCreateUserBudgetState,
+  fetchOrCreateUserWorkspaceState,
   insertUserTransaction,
-  replaceUserBudgetState,
+  replaceUserWorkspaceState,
   resolveDisplayUsername,
   updateUserTransaction,
   upsertUserBudgetSettings,
 } from './lib/budgetSync.ts';
 import { isSupabaseConfigured, supabase } from './lib/supabase.ts';
-import type {
-  BudgetState,
-  OverspendScope,
-  SplitRule,
-  Transaction,
+import {
+  DEFAULT_SPLIT_RULE,
+  type MonthlyBudgetConfig,
+  type MultiMonthBudgetState,
+  type OverspendScope,
+  type SplitRule,
+  type Transaction,
 } from './types/budget.ts';
 import {
   calculateAllBucketSummaries,
+  calculateAvailableBalance,
   clearLocalBudgetState,
+  findPreviousMonthBudget,
   generateOverspendAlerts,
-  getDemoSeedData,
-  getZeroBudgetState,
-  loadBudgetState,
-  saveBudgetState,
+  getDemoMultiMonthState,
+  getZeroMultiMonthState,
+  loadMultiMonthBudgetState,
+  saveMultiMonthBudgetState,
 } from './utils/budgetEngine.ts';
+import {
+  compareTransactionsDesc,
+  formatOrdinalDate,
+  getMonthYearKey,
+  getTransactionDateKey,
+  getTransactionMonthKey,
+  isFutureMonthKey,
+} from './utils/dateUtils.ts';
 
 function createTransactionId(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -44,29 +61,80 @@ function createTransactionId(): string {
   });
 }
 
+const FALLBACK_MONTH_CONFIG: MonthlyBudgetConfig = {
+  monthlyIncome: { amount: 0, currency: 'INR' },
+  splitRule: { ...DEFAULT_SPLIT_RULE },
+};
+
 export function App() {
+  const initialMonth = getMonthYearKey();
+
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [isAuthReady, setIsAuthReady] = useState(!isSupabaseConfigured);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
 
-  const [budgetState, setBudgetState] = useState<BudgetState>(() => loadBudgetState());
+  const [workspaceState, setWorkspaceState] = useState<MultiMonthBudgetState>(() =>
+    loadMultiMonthBudgetState(initialMonth),
+  );
+  const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const [activeFilter, setActiveFilter] = useState<ActivityFilter>('all');
+  const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
+  const [isEditingIncome, setIsEditingIncome] = useState(false);
+  const [rolloverPromptMonth, setRolloverPromptMonth] = useState<string | null>(null);
+
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [toastNotice, setToastNotice] = useState<AppToastNotice | null>(null);
 
   const activityContainerRef = useRef<HTMLDivElement>(null);
   const activeUserIdRef = useRef<string | null>(null);
+  const toastNoticeIdRef = useRef(0);
 
-  const loadCloudStateForUser = useCallback(async (user: User) => {
+  const showFutureDateNotice = useCallback(() => {
+    toastNoticeIdRef.current += 1;
+    const now = new Date();
+    setToastNotice({
+      id: toastNoticeIdRef.current,
+      variant: 'error',
+      message: `You can’t access future, current date is ${formatOrdinalDate(now)}`,
+    });
+  }, []);
+
+  const showSuccessNotice = useCallback((message: string) => {
+    toastNoticeIdRef.current += 1;
+    setToastNotice({
+      id: toastNoticeIdRef.current,
+      variant: 'success',
+      message,
+    });
+  }, []);
+
+  const showWarningNotice = useCallback((message: string) => {
+    toastNoticeIdRef.current += 1;
+    setToastNotice({
+      id: toastNoticeIdRef.current,
+      variant: 'error',
+      message,
+    });
+  }, []);
+
+  const dismissToastNotice = useCallback(() => {
+    setToastNotice(null);
+  }, []);
+
+  const loadCloudStateForUser = useCallback(async (user: User, markReadyOnFinish = false) => {
     activeUserIdRef.current = user.id;
     setIsSyncingCloud(true);
     setSyncError(null);
 
     try {
-      const cloudState = await fetchOrCreateUserBudgetState(user);
+      const cloudState = await fetchOrCreateUserWorkspaceState(user, getMonthYearKey());
       if (activeUserIdRef.current === user.id) {
-        setBudgetState(cloudState);
+        setWorkspaceState(cloudState);
         setActiveFilter('all');
+        setSelectedDate(null);
+        setRolloverPromptMonth(null);
       }
     } catch (error) {
       if (activeUserIdRef.current === user.id) {
@@ -77,6 +145,9 @@ export function App() {
     } finally {
       if (activeUserIdRef.current === user.id) {
         setIsSyncingCloud(false);
+        if (markReadyOnFinish) {
+          setIsAuthReady(true);
+        }
       }
     }
   }, []);
@@ -90,13 +161,14 @@ export function App() {
 
     supabase.auth
       .getSession()
-      .then(({ data }) => {
+      .then(async ({ data }) => {
         if (!isMounted) return;
         const user = data.session?.user ?? null;
         setAuthUser(user);
-        setIsAuthReady(true);
         if (user) {
-          void loadCloudStateForUser(user);
+          await loadCloudStateForUser(user, true);
+        } else {
+          setIsAuthReady(true);
         }
       })
       .catch(() => {
@@ -109,19 +181,25 @@ export function App() {
       const nextUser = session?.user ?? null;
 
       if (event === 'SIGNED_OUT' || !nextUser) {
+        const currentMonth = getMonthYearKey();
         activeUserIdRef.current = null;
         setAuthUser(null);
         clearLocalBudgetState();
-        setBudgetState(getZeroBudgetState());
+        setWorkspaceState(getZeroMultiMonthState(currentMonth));
+        setSelectedMonth(currentMonth);
+        setSelectedDate(null);
         setActiveFilter('all');
+        setRolloverPromptMonth(null);
+        setIsEditingIncome(false);
         setSyncError(null);
         setIsSyncingCloud(false);
+        setIsAuthReady(true);
         return;
       }
 
       if (nextUser.id !== activeUserIdRef.current || event === 'SIGNED_IN') {
         setAuthUser(nextUser);
-        void loadCloudStateForUser(nextUser);
+        void loadCloudStateForUser(nextUser, true);
       }
     });
 
@@ -136,8 +214,8 @@ export function App() {
     if (!isAuthReady || authUser) {
       return;
     }
-    saveBudgetState(budgetState);
-  }, [budgetState, authUser, isAuthReady]);
+    saveMultiMonthBudgetState(workspaceState);
+  }, [workspaceState, authUser, isAuthReady]);
 
   async function runCloudWrite(task: () => Promise<void>) {
     if (!authUser) return;
@@ -154,47 +232,179 @@ export function App() {
     }
   }
 
+  const currentMonthConfig =
+    workspaceState.budgetsByMonth[selectedMonth] ?? FALLBACK_MONTH_CONFIG;
+
+  const monthTransactions = workspaceState.transactions
+    .filter((tx) => getTransactionMonthKey(tx) === selectedMonth)
+    .sort(compareTransactionsDesc);
+
+  const visibleActivityTransactions = selectedDate
+    ? monthTransactions.filter((tx) => getTransactionDateKey(tx) === selectedDate)
+    : monthTransactions;
+
   const breakdown = calculateAllBucketSummaries(
-    budgetState.monthlyIncome,
-    budgetState.splitRule,
-    budgetState.transactions,
+    currentMonthConfig.monthlyIncome,
+    currentMonthConfig.splitRule,
+    monthTransactions,
+  );
+
+  const availableBalance = calculateAvailableBalance(
+    currentMonthConfig.monthlyIncome,
+    monthTransactions,
   );
 
   const alerts = generateOverspendAlerts(
-    budgetState.monthlyIncome,
-    budgetState.splitRule,
-    budgetState.transactions,
+    currentMonthConfig.monthlyIncome,
+    currentMonthConfig.splitRule,
+    monthTransactions,
   );
 
   const displayUsername = authUser ? resolveDisplayUsername(authUser) : null;
 
-  function handleUpdateIncome(amount: number) {
-    const nextRule = budgetState.splitRule;
-    setBudgetState((prev) => ({
+  const rolloverPrevious = rolloverPromptMonth
+    ? findPreviousMonthBudget(workspaceState.budgetsByMonth, rolloverPromptMonth)
+    : null;
+
+  function handleSelectMonth(nextMonth: string) {
+    if (isFutureMonthKey(nextMonth)) {
+      showFutureDateNotice();
+      return;
+    }
+
+    setSelectedMonth(nextMonth);
+    setSelectedDate(null);
+    setActiveFilter('all');
+    setIsEditingIncome(false);
+
+    if (!workspaceState.budgetsByMonth[nextMonth]) {
+      const prev = findPreviousMonthBudget(workspaceState.budgetsByMonth, nextMonth);
+      if (prev) {
+        setRolloverPromptMonth(nextMonth);
+        return;
+      }
+    }
+
+    setRolloverPromptMonth(null);
+  }
+
+  function handleConfirmRolloverSameIncome() {
+    if (!rolloverPromptMonth || !rolloverPrevious) {
+      setRolloverPromptMonth(null);
+      return;
+    }
+
+    const copiedConfig: MonthlyBudgetConfig = {
+      monthlyIncome: { ...rolloverPrevious.config.monthlyIncome },
+      splitRule: { ...rolloverPrevious.config.splitRule },
+    };
+
+    const targetMonth = rolloverPromptMonth;
+    setWorkspaceState((prev) => ({
       ...prev,
-      monthlyIncome: {
-        ...prev.monthlyIncome,
-        amount,
+      budgetsByMonth: {
+        ...prev.budgetsByMonth,
+        [targetMonth]: copiedConfig,
+      },
+    }));
+    setRolloverPromptMonth(null);
+
+    if (authUser) {
+      void runCloudWrite(() =>
+        upsertUserBudgetSettings(
+          authUser.id,
+          targetMonth,
+          resolveDisplayUsername(authUser),
+          copiedConfig.monthlyIncome.amount,
+          copiedConfig.splitRule,
+        ),
+      );
+    }
+  }
+
+  function handleRolloverEnterNewIncome() {
+    if (!rolloverPromptMonth || !rolloverPrevious) {
+      setRolloverPromptMonth(null);
+      return;
+    }
+
+    const freshConfig: MonthlyBudgetConfig = {
+      monthlyIncome: { amount: 0, currency: 'INR' },
+      splitRule: { ...rolloverPrevious.config.splitRule },
+    };
+
+    const targetMonth = rolloverPromptMonth;
+    setWorkspaceState((prev) => ({
+      ...prev,
+      budgetsByMonth: {
+        ...prev.budgetsByMonth,
+        [targetMonth]: freshConfig,
+      },
+    }));
+    setRolloverPromptMonth(null);
+    setIsEditingIncome(true);
+
+    if (authUser) {
+      void runCloudWrite(() =>
+        upsertUserBudgetSettings(
+          authUser.id,
+          targetMonth,
+          resolveDisplayUsername(authUser),
+          0,
+          freshConfig.splitRule,
+        ),
+      );
+    }
+  }
+
+  function handleUpdateIncome(amount: number) {
+    const nextRule = currentMonthConfig.splitRule;
+    setWorkspaceState((prev) => ({
+      ...prev,
+      budgetsByMonth: {
+        ...prev.budgetsByMonth,
+        [selectedMonth]: {
+          monthlyIncome: { amount, currency: 'INR' },
+          splitRule: nextRule,
+        },
       },
     }));
 
     if (authUser) {
       void runCloudWrite(() =>
-        upsertUserBudgetSettings(authUser.id, resolveDisplayUsername(authUser), amount, nextRule),
+        upsertUserBudgetSettings(
+          authUser.id,
+          selectedMonth,
+          resolveDisplayUsername(authUser),
+          amount,
+          nextRule,
+        ),
       );
     }
   }
 
   function handleUpdateSplitRule(splitRule: SplitRule) {
-    const nextIncome = budgetState.monthlyIncome.amount;
-    setBudgetState((prev) => ({
+    const nextIncome = currentMonthConfig.monthlyIncome.amount;
+    setWorkspaceState((prev) => ({
       ...prev,
-      splitRule,
+      budgetsByMonth: {
+        ...prev.budgetsByMonth,
+        [selectedMonth]: {
+          monthlyIncome: { amount: nextIncome, currency: 'INR' },
+          splitRule,
+        },
+      },
     }));
 
     if (authUser) {
       void runCloudWrite(() =>
-        upsertUserBudgetSettings(authUser.id, resolveDisplayUsername(authUser), nextIncome, splitRule),
+        upsertUserBudgetSettings(
+          authUser.id,
+          selectedMonth,
+          resolveDisplayUsername(authUser),
+          nextIncome,
+          splitRule,
+        ),
       );
     }
   }
@@ -204,7 +414,7 @@ export function App() {
       ...newTx,
       id: createTransactionId(),
     };
-    setBudgetState((prev) => ({
+    setWorkspaceState((prev) => ({
       ...prev,
       transactions: [entry, ...prev.transactions],
     }));
@@ -215,7 +425,7 @@ export function App() {
   }
 
   function handleUpdateTransaction(updated: Transaction) {
-    setBudgetState((prev) => ({
+    setWorkspaceState((prev) => ({
       ...prev,
       transactions: prev.transactions.map((tx) => (tx.id === updated.id ? updated : tx)),
     }));
@@ -226,7 +436,7 @@ export function App() {
   }
 
   function handleDeleteTransaction(id: string) {
-    setBudgetState((prev) => ({
+    setWorkspaceState((prev) => ({
       ...prev,
       transactions: prev.transactions.filter((tx) => tx.id !== id),
     }));
@@ -237,35 +447,47 @@ export function App() {
   }
 
   function handleLoadDemoData() {
-    const demo = getDemoSeedData();
-    setBudgetState(demo);
+    const demo = getDemoMultiMonthState();
+    setWorkspaceState(demo);
+    setSelectedMonth('2026-12');
+    setSelectedDate(null);
     setActiveFilter('all');
+    setRolloverPromptMonth(null);
 
     if (authUser) {
       void runCloudWrite(() =>
-        replaceUserBudgetState(authUser.id, resolveDisplayUsername(authUser), demo),
+        replaceUserWorkspaceState(authUser.id, resolveDisplayUsername(authUser), demo),
       );
     }
   }
 
   function handleClearAllData() {
-    const zeroState = getZeroBudgetState();
-    setBudgetState(zeroState);
+    const currentMonth = getMonthYearKey();
+    const zeroState = getZeroMultiMonthState(currentMonth);
+    setWorkspaceState(zeroState);
+    setSelectedMonth(currentMonth);
+    setSelectedDate(null);
     setActiveFilter('all');
+    setRolloverPromptMonth(null);
 
     if (authUser) {
       void runCloudWrite(() =>
-        replaceUserBudgetState(authUser.id, resolveDisplayUsername(authUser), zeroState),
+        replaceUserWorkspaceState(authUser.id, resolveDisplayUsername(authUser), zeroState),
       );
     }
   }
 
   async function handleSignOut() {
+    const currentMonth = getMonthYearKey();
     activeUserIdRef.current = null;
     setAuthUser(null);
     clearLocalBudgetState();
-    setBudgetState(getZeroBudgetState());
+    setWorkspaceState(getZeroMultiMonthState(currentMonth));
+    setSelectedMonth(currentMonth);
+    setSelectedDate(null);
     setActiveFilter('all');
+    setRolloverPromptMonth(null);
+    setIsEditingIncome(false);
     setSyncError(null);
 
     if (supabase) {
@@ -275,17 +497,37 @@ export function App() {
 
   function handleInspectBucket(scope: OverspendScope) {
     setActiveFilter(scope === 'total' ? 'all' : scope);
-    activityContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setSelectedDate(null);
+    setActiveTab('dashboard');
+    window.setTimeout(() => {
+      activityContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 0);
+  }
+
+  if (!isAuthReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#090A0F] px-4 text-[#F3F4F6]">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#12151E] px-8 py-6 shadow-[0_20px_60px_rgba(0,0,0,0.6)]">
+          <Loader2 className="h-6 w-6 animate-spin text-[#60A5FA]" />
+          <p className="text-sm font-medium text-[#CBD5E1]">Restoring your session...</p>
+        </div>
+      </div>
+    );
   }
 
   return (
     <div className="min-h-screen bg-[#090A0F] text-[#F3F4F6]">
       <main className="mx-auto max-w-[1120px] space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
         <HeaderControls
-          monthlyIncome={budgetState.monthlyIncome}
-          splitRule={budgetState.splitRule}
+          key={`${selectedMonth}-${currentMonthConfig.monthlyIncome.amount}`}
+          monthlyIncome={currentMonthConfig.monthlyIncome}
+          splitRule={currentMonthConfig.splitRule}
           username={displayUsername}
           isSyncing={isSyncingCloud}
+          isEditingIncome={isEditingIncome}
+          activeTab={activeTab}
+          onChangeTab={setActiveTab}
+          onEditingIncomeChange={setIsEditingIncome}
           onUpdateIncome={handleUpdateIncome}
           onUpdateSplitRule={handleUpdateSplitRule}
           onOpenAuth={() => setIsAuthModalOpen(true)}
@@ -312,31 +554,87 @@ export function App() {
           </div>
         )}
 
-        <BucketSummaryGrid breakdown={breakdown} splitRule={budgetState.splitRule} />
+        {activeTab === 'dashboard' ? (
+          <>
+            <AvailableBalanceCard
+              selectedMonth={selectedMonth}
+              monthlyIncome={currentMonthConfig.monthlyIncome}
+              breakdown={breakdown}
+              availableBalance={availableBalance}
+            />
 
-        <OverspendAlertBanner alerts={alerts} onInspectBucket={handleInspectBucket} />
+            <BucketSummaryGrid
+              breakdown={breakdown}
+              splitRule={currentMonthConfig.splitRule}
+            />
 
-        <QuickExpenseLogger
-          splitRule={budgetState.splitRule}
-          onAddTransaction={handleAddTransaction}
-        />
+            <OverspendAlertBanner alerts={alerts} onInspectBucket={handleInspectBucket} />
 
-        <div ref={activityContainerRef} className="scroll-mt-6">
-          <ActivityFeed
-            transactions={budgetState.transactions}
-            activeFilter={activeFilter}
-            onChangeFilter={setActiveFilter}
-            onUpdateTransaction={handleUpdateTransaction}
-            onDeleteTransaction={handleDeleteTransaction}
-            onLoadDemoData={handleLoadDemoData}
-            onClearAllData={handleClearAllData}
+            <MonthCalendarPanel
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              monthTransactions={monthTransactions}
+              onSelectMonth={handleSelectMonth}
+              onSelectDate={setSelectedDate}
+              onBlockedFutureDate={showFutureDateNotice}
+            />
+
+            <QuickExpenseLogger
+              splitRule={currentMonthConfig.splitRule}
+              selectedMonth={selectedMonth}
+              selectedDate={selectedDate}
+              onAddTransaction={handleAddTransaction}
+              onBlockedFutureDate={showFutureDateNotice}
+              onEntryLogged={showSuccessNotice}
+              onValidationError={showWarningNotice}
+            />
+
+            <div ref={activityContainerRef} className="scroll-mt-6">
+              <ActivityFeed
+                transactions={visibleActivityTransactions}
+                selectedMonth={selectedMonth}
+                selectedDate={selectedDate}
+                activeFilter={activeFilter}
+                onChangeFilter={setActiveFilter}
+                onClearSelectedDate={() => setSelectedDate(null)}
+                onUpdateTransaction={handleUpdateTransaction}
+                onDeleteTransaction={handleDeleteTransaction}
+                onLoadDemoData={handleLoadDemoData}
+                onClearAllData={handleClearAllData}
+                onBlockedFutureDate={showFutureDateNotice}
+                onValidationError={showWarningNotice}
+              />
+            </div>
+          </>
+        ) : (
+          <AnalyticsView
+            selectedMonth={selectedMonth}
+            monthlyIncome={currentMonthConfig.monthlyIncome}
+            breakdown={breakdown}
+            monthTransactions={monthTransactions}
+            alerts={alerts}
+            onSelectMonth={handleSelectMonth}
+            onBlockedFutureDate={showFutureDateNotice}
+            onInspectBucket={handleInspectBucket}
           />
-        </div>
+        )}
       </main>
 
       {isAuthModalOpen && (
         <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
       )}
+
+      {rolloverPromptMonth && rolloverPrevious && (
+        <MonthRolloverModal
+          targetMonth={rolloverPromptMonth}
+          previousMonth={rolloverPrevious.monthYear}
+          previousConfig={rolloverPrevious.config}
+          onConfirmSameIncome={handleConfirmRolloverSameIncome}
+          onEnterNewIncome={handleRolloverEnterNewIncome}
+        />
+      )}
+
+      <AppToast notice={toastNotice} onDismiss={dismissToastNotice} />
     </div>
   );
 }

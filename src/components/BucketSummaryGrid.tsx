@@ -52,9 +52,9 @@ export function BucketSummaryGrid({ breakdown, splitRule }: BucketSummaryGridPro
 
         if (summary.isOverBudget) {
           pillText = `Over by ${formatINR(summary.overage)}`;
-          pillClasses = 'bg-[#351722] text-[#FB7185] border border-[#F43F5E]/25';
+          pillClasses = 'bg-[#2A1520] text-[#FB7185] border border-[#FB7185]/35';
           barClasses =
-            'bg-gradient-to-r from-[#F43F5E] to-[#FB7185] shadow-[0_0_14px_rgba(244,63,94,0.35)]';
+            'bg-gradient-to-r from-[#7F1D1D] via-[#B91C1C] to-[#F43F5E] shadow-[0_0_14px_rgba(185,28,28,0.45)]';
           percentClasses = 'text-[#FB7185] font-medium';
         } else if (meta.bucket === 'savings') {
           if (summary.target === 0 && summary.actual === 0) {
@@ -69,6 +69,11 @@ export function BucketSummaryGrid({ breakdown, splitRule }: BucketSummaryGridPro
           }
           barClasses =
             'bg-gradient-to-r from-[#6366F1] via-[#4F7DF3] to-[#38BDF8] shadow-[0_0_14px_rgba(56,189,248,0.28)]';
+        } else if (meta.bucket === 'needs') {
+          pillText = `${formatINR(summary.remaining)} left`;
+          pillClasses = 'bg-[#351722] text-[#FB7185] border border-[#F43F5E]/20';
+          barClasses =
+            'bg-gradient-to-r from-[#F43F5E] to-[#FB7185] shadow-[0_0_12px_rgba(244,63,94,0.28)]';
         } else {
           pillText = `${formatINR(summary.remaining)} left`;
           pillClasses = 'bg-[#0D2E27] text-[#34D399] border border-[#10B981]/25';

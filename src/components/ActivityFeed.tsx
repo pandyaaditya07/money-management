@@ -12,20 +12,39 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
+import { useNow } from '../hooks/useNow.ts';
 import type { BucketType, Transaction } from '../types/budget.ts';
-import { formatINR } from '../utils/budgetEngine.ts';
+import { formatINR, parseAmountInput } from '../utils/budgetEngine.ts';
+import {
+  combineDateAndTimeToIso,
+  formatDisplayDate,
+  formatShortMonthYear,
+  getLocalDateKey,
+  getTransactionDateKey,
+  getTransactionTime24,
+  isFutureDateKey,
+  isValidTime24,
+} from '../utils/dateUtils.ts';
 
 export type ActivityFilter = 'all' | BucketType;
 
 interface ActivityFeedProps {
   transactions: readonly Transaction[];
+  selectedMonth: string;
+  selectedDate: string | null;
   activeFilter: ActivityFilter;
   onChangeFilter: (filter: ActivityFilter) => void;
+  onClearSelectedDate: () => void;
   onUpdateTransaction: (updated: Transaction) => void;
   onDeleteTransaction: (id: string) => void;
   onLoadDemoData: () => void;
   onClearAllData: () => void;
+  onBlockedFutureDate: () => void;
+  onValidationError: (message: string) => void;
 }
+
+const DESCRIPTION_REQUIRED_MESSAGE =
+  'Please enter a description or place before adding an entry.';
 
 const BUCKET_BADGE_STYLE: Record<BucketType, { label: string; classes: string }> = {
   needs: {
@@ -47,30 +66,6 @@ const ICON_CONTAINER_STYLE: Record<BucketType, string> = {
   wants: 'bg-[#102722] text-[#34D399] border border-[#10B981]/20',
   savings: 'bg-[#191D38] text-[#818CF8] border border-[#6366F1]/20',
 };
-
-const MONTHS_SHORT = [
-  'Jan',
-  'Feb',
-  'Mar',
-  'Apr',
-  'May',
-  'Jun',
-  'Jul',
-  'Aug',
-  'Sep',
-  'Oct',
-  'Nov',
-  'Dec',
-];
-
-function formatShortDate(isoDate: string): string {
-  const parts = isoDate.split('-');
-  if (parts.length !== 3) return isoDate;
-  const monthIdx = Number(parts[1]) - 1;
-  const day = parts[2].padStart(2, '0');
-  const monthLabel = MONTHS_SHORT[monthIdx] ?? parts[1];
-  return `${day} ${monthLabel}`;
-}
 
 function TransactionIcon({ tx }: { tx: Transaction }) {
   const haystack = `${tx.title} ${tx.category}`.toLowerCase();
@@ -95,19 +90,27 @@ function TransactionIcon({ tx }: { tx: Transaction }) {
 
 export function ActivityFeed({
   transactions,
+  selectedMonth,
+  selectedDate,
   activeFilter,
   onChangeFilter,
+  onClearSelectedDate,
   onUpdateTransaction,
   onDeleteTransaction,
   onLoadDemoData,
   onClearAllData,
+  onBlockedFutureDate,
+  onValidationError,
 }: ActivityFeedProps) {
+  const now = useNow();
+  const todayKey = getLocalDateKey(now);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftAmount, setDraftAmount] = useState('');
   const [draftCategory, setDraftCategory] = useState('');
   const [draftBucket, setDraftBucket] = useState<BucketType>('needs');
   const [draftDate, setDraftDate] = useState('');
+  const [draftTime, setDraftTime] = useState('12:00');
 
   const filteredTransactions =
     activeFilter === 'all'
@@ -127,7 +130,8 @@ export function ActivityFeed({
     setDraftAmount(String(tx.amount));
     setDraftCategory(tx.category);
     setDraftBucket(tx.bucket);
-    setDraftDate(tx.date);
+    setDraftDate(getTransactionDateKey(tx));
+    setDraftTime(getTransactionTime24(tx) ?? '12:00');
   }
 
   function cancelEditing() {
@@ -136,11 +140,23 @@ export function ActivityFeed({
 
   function saveEditing(event: FormEvent, originalTx: Transaction) {
     event.preventDefault();
-    const parsedAmount = Math.round(Number(draftAmount));
+    const parsedAmount = parseAmountInput(draftAmount);
     const trimmedTitle = draftTitle.trim();
     const trimmedCategory = draftCategory.trim() || originalTx.category;
+    const safeDate = draftDate || getTransactionDateKey(originalTx);
+    const safeTime = isValidTime24(draftTime) ? draftTime.trim() : getTransactionTime24(originalTx) ?? '12:00';
 
-    if (!trimmedTitle || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    if (isFutureDateKey(safeDate, now)) {
+      onBlockedFutureDate();
+      return;
+    }
+
+    if (!trimmedTitle) {
+      onValidationError(DESCRIPTION_REQUIRED_MESSAGE);
+      return;
+    }
+
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       return;
     }
 
@@ -150,10 +166,14 @@ export function ActivityFeed({
       amount: parsedAmount,
       category: trimmedCategory,
       bucket: draftBucket,
-      date: draftDate || originalTx.date,
+      date: combineDateAndTimeToIso(safeDate, safeTime),
     });
     setEditingId(null);
   }
+
+  const scopeLabel = selectedDate
+    ? `on ${selectedDate}`
+    : `in ${formatShortMonthYear(selectedMonth)}`;
 
   return (
     <section
@@ -166,8 +186,17 @@ export function ActivityFeed({
         <div className="flex flex-wrap items-baseline gap-2.5">
           <h2 className="text-lg font-semibold text-white">Recent Activity</h2>
           <span className="text-sm text-[#8A94A6] tabular-nums">
-            {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} this month
+            {transactions.length} {transactions.length === 1 ? 'entry' : 'entries'} {scopeLabel}
           </span>
+          {selectedDate && (
+            <button
+              type="button"
+              onClick={onClearSelectedDate}
+              className="rounded-full border border-[#3B82F6]/35 bg-[#1B2A4A] px-2.5 py-0.5 text-xs font-medium text-[#60A5FA] transition hover:bg-[#233760] cursor-pointer"
+            >
+              Show full month
+            </button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -195,7 +224,7 @@ export function ActivityFeed({
             <button
               type="button"
               onClick={onLoadDemoData}
-              title="Load ₹60,000 sample budget and 5 reference entries"
+              title="Load ₹60,000 December 2026 sample budget and 5 reference entries"
               className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.07] bg-transparent px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
             >
               <Database className="h-3 w-3" />
@@ -219,13 +248,16 @@ export function ActivityFeed({
         {filteredTransactions.length === 0 ? (
           <div className="py-10 text-center text-sm text-[#8A94A6]">
             {transactions.length === 0
-              ? 'No entries yet. Set your monthly income above and log an expense, or click Load Demo Data.'
+              ? selectedDate
+                ? `No entries logged on ${selectedDate}. Log an entry above or view all entries for ${formatShortMonthYear(selectedMonth)}.`
+                : `No entries logged in ${formatShortMonthYear(selectedMonth)} yet. Set your monthly income above and log an expense, or click Load Demo Data.`
               : 'No entries in this category yet. Use the quick logger above to add one.'}
           </div>
         ) : (
           filteredTransactions.map((tx) => {
             const badge = BUCKET_BADGE_STYLE[tx.bucket];
             const isEditing = editingId === tx.id;
+            const time24 = getTransactionTime24(tx);
 
             if (isEditing) {
               return (
@@ -239,7 +271,7 @@ export function ActivityFeed({
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
                     aria-label="Edit title"
-                    className="sm:col-span-4 rounded-lg border border-white/10 bg-[#0B0D14] px-3 py-1.5 text-sm text-white outline-none focus:border-[#3B82F6]"
+                    className="sm:col-span-3 rounded-lg border border-white/10 bg-[#0B0D14] px-3 py-1.5 text-sm text-white outline-none focus:border-[#3B82F6]"
                   />
                   <input
                     type="text"
@@ -250,10 +282,29 @@ export function ActivityFeed({
                   />
                   <input
                     type="date"
+                    max={todayKey}
                     value={draftDate}
-                    onChange={(e) => setDraftDate(e.target.value)}
+                    onChange={(e) => {
+                      const nextDate = e.target.value;
+                      if (isFutureDateKey(nextDate, now)) {
+                        onBlockedFutureDate();
+                        e.currentTarget.value = draftDate;
+                        return;
+                      }
+                      setDraftDate(nextDate);
+                    }}
                     aria-label="Edit date"
-                    className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D14] px-2.5 py-1.5 text-xs text-white tabular-nums outline-none focus:border-[#3B82F6]"
+                    className="sm:col-span-2 rounded-lg border border-white/10 bg-[#0B0D14] px-2 py-1.5 text-xs text-white tabular-nums outline-none focus:border-[#3B82F6] [color-scheme:dark]"
+                  />
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={5}
+                    value={draftTime}
+                    onChange={(e) => setDraftTime(e.target.value)}
+                    aria-label="Edit 24-hour time"
+                    placeholder="16:50"
+                    className="sm:col-span-1 rounded-lg border border-white/10 bg-[#0B0D14] px-2 py-1.5 text-center text-xs text-white tabular-nums outline-none focus:border-[#3B82F6]"
                   />
                   <select
                     value={draftBucket}
@@ -266,8 +317,9 @@ export function ActivityFeed({
                     <option value="savings">Savings</option>
                   </select>
                   <input
-                    type="number"
-                    min={1}
+                    type="text"
+                    inputMode="decimal"
+                    placeholder="19.235"
                     value={draftAmount}
                     onChange={(e) => setDraftAmount(e.target.value)}
                     aria-label="Edit amount"
@@ -308,7 +360,8 @@ export function ActivityFeed({
                   <div className="min-w-0">
                     <div className="truncate text-[15px] font-semibold text-white">{tx.title}</div>
                     <div className="mt-0.5 text-xs text-[#8A94A6] tabular-nums">
-                      {formatShortDate(tx.date)} • {tx.category}
+                      {formatDisplayDate(tx)}
+                      {time24 ? ` • ${time24}` : ''} • {tx.category}
                     </div>
                   </div>
                 </div>
