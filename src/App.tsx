@@ -10,7 +10,9 @@ import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx'
 import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
 import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
 import { MonthRolloverModal } from './components/MonthRolloverModal.tsx';
+import { ReportModal } from './components/ReportModal.tsx';
 import { OverspendAlertBanner } from './components/OverspendAlertBanner.tsx';
+import { PositiveSavingsBanner } from './components/PositiveSavingsBanner.tsx';
 import { QuickExpenseLogger } from './components/QuickExpenseLogger.tsx';
 import {
   deleteUserTransaction,
@@ -34,9 +36,9 @@ import {
   calculateAllBucketSummaries,
   calculateAvailableBalance,
   clearLocalBudgetState,
-  findPreviousMonthBudget,
   generateOverspendAlerts,
   getDemoMultiMonthState,
+  getLastUsedSplitRule,
   getZeroMultiMonthState,
   loadMultiMonthBudgetState,
   saveMultiMonthBudgetState,
@@ -48,6 +50,7 @@ import {
   getTransactionDateKey,
   getTransactionMonthKey,
   isFutureMonthKey,
+  shiftMonthYear,
 } from './utils/dateUtils.ts';
 
 function createTransactionId(): string {
@@ -72,9 +75,13 @@ export function App() {
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [isAuthReady, setIsAuthReady] = useState(!isSupabaseConfigured);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
   const [workspaceState, setWorkspaceState] = useState<MultiMonthBudgetState>(() =>
     loadMultiMonthBudgetState(initialMonth),
+  );
+  const [lastUsedRule, setLastUsedRule] = useState<SplitRule>(() =>
+    getLastUsedSplitRule(workspaceState.budgetsByMonth),
   );
   const [selectedMonth, setSelectedMonth] = useState<string>(initialMonth);
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
@@ -90,6 +97,7 @@ export function App() {
   const activityContainerRef = useRef<HTMLDivElement>(null);
   const activeUserIdRef = useRef<string | null>(null);
   const toastNoticeIdRef = useRef(0);
+  const promptedIncomeMonthsRef = useRef<Set<string>>(new Set());
 
   const showFutureDateNotice = useCallback(() => {
     toastNoticeIdRef.current += 1;
@@ -125,6 +133,7 @@ export function App() {
 
   const loadCloudStateForUser = useCallback(async (user: User, markReadyOnFinish = false) => {
     activeUserIdRef.current = user.id;
+
     setIsSyncingCloud(true);
     setSyncError(null);
 
@@ -132,9 +141,13 @@ export function App() {
       const cloudState = await fetchOrCreateUserWorkspaceState(user, getMonthYearKey());
       if (activeUserIdRef.current === user.id) {
         setWorkspaceState(cloudState);
+        setLastUsedRule(getLastUsedSplitRule(cloudState.budgetsByMonth));
+        promptedIncomeMonthsRef.current.clear();
         setActiveFilter('all');
         setSelectedDate(null);
         setRolloverPromptMonth(null);
+        const cloudRule = getLastUsedSplitRule(cloudState.budgetsByMonth);
+        maybePromptIncomeSetup(getMonthYearKey(), cloudState, cloudRule);
       }
     } catch (error) {
       if (activeUserIdRef.current === user.id) {
@@ -186,6 +199,8 @@ export function App() {
         setAuthUser(null);
         clearLocalBudgetState();
         setWorkspaceState(getZeroMultiMonthState(currentMonth));
+        setLastUsedRule({ ...DEFAULT_SPLIT_RULE });
+        promptedIncomeMonthsRef.current.clear();
         setSelectedMonth(currentMonth);
         setSelectedDate(null);
         setActiveFilter('all');
@@ -262,9 +277,56 @@ export function App() {
 
   const displayUsername = authUser ? resolveDisplayUsername(authUser) : null;
 
+  function getPreviousMonthConfig(
+    month: string,
+    state: MultiMonthBudgetState = workspaceState,
+  ) {
+    const previousMonth = shiftMonthYear(month, -1);
+    const config = state.budgetsByMonth[previousMonth];
+    return config ? { monthYear: previousMonth, config } : null;
+  }
+
   const rolloverPrevious = rolloverPromptMonth
-    ? findPreviousMonthBudget(workspaceState.budgetsByMonth, rolloverPromptMonth)
+    ? getPreviousMonthConfig(rolloverPromptMonth)
     : null;
+
+  /**
+   * Prompts when entering (or starting in) a month that has no income set yet.
+   * The prompt compares against the immediately preceding month (`YYYY-MM - 1`).
+   */
+  function maybePromptIncomeSetup(
+    month: string,
+    state: MultiMonthBudgetState = workspaceState,
+    rule: SplitRule = lastUsedRule,
+  ): boolean {
+    if (promptedIncomeMonthsRef.current.has(month)) {
+      return false;
+    }
+
+    const config = state.budgetsByMonth[month];
+    if (config && config.monthlyIncome.amount > 0) {
+      return false;
+    }
+
+    const previous = getPreviousMonthConfig(month, state);
+    if (!previous) {
+      if (!config) {
+        const freshConfig: MonthlyBudgetConfig = {
+          monthlyIncome: { amount: 0, currency: 'INR' },
+          splitRule: { ...rule },
+        };
+        setWorkspaceState((prev) => ({
+          ...prev,
+          budgetsByMonth: { ...prev.budgetsByMonth, [month]: freshConfig },
+        }));
+      }
+      return false;
+    }
+
+    promptedIncomeMonthsRef.current.add(month);
+    setRolloverPromptMonth(month);
+    return true;
+  }
 
   function handleSelectMonth(nextMonth: string) {
     if (isFutureMonthKey(nextMonth)) {
@@ -276,13 +338,10 @@ export function App() {
     setSelectedDate(null);
     setActiveFilter('all');
     setIsEditingIncome(false);
+    promptedIncomeMonthsRef.current.delete(nextMonth);
 
-    if (!workspaceState.budgetsByMonth[nextMonth]) {
-      const prev = findPreviousMonthBudget(workspaceState.budgetsByMonth, nextMonth);
-      if (prev) {
-        setRolloverPromptMonth(nextMonth);
-        return;
-      }
+    if (maybePromptIncomeSetup(nextMonth)) {
+      return;
     }
 
     setRolloverPromptMonth(null);
@@ -296,7 +355,7 @@ export function App() {
 
     const copiedConfig: MonthlyBudgetConfig = {
       monthlyIncome: { ...rolloverPrevious.config.monthlyIncome },
-      splitRule: { ...rolloverPrevious.config.splitRule },
+      splitRule: { ...lastUsedRule },
     };
 
     const targetMonth = rolloverPromptMonth;
@@ -330,7 +389,7 @@ export function App() {
 
     const freshConfig: MonthlyBudgetConfig = {
       monthlyIncome: { amount: 0, currency: 'INR' },
-      splitRule: { ...rolloverPrevious.config.splitRule },
+      splitRule: { ...lastUsedRule },
     };
 
     const targetMonth = rolloverPromptMonth;
@@ -385,6 +444,7 @@ export function App() {
 
   function handleUpdateSplitRule(splitRule: SplitRule) {
     const nextIncome = currentMonthConfig.monthlyIncome.amount;
+    setLastUsedRule({ ...splitRule });
     setWorkspaceState((prev) => ({
       ...prev,
       budgetsByMonth: {
@@ -449,6 +509,8 @@ export function App() {
   function handleLoadDemoData() {
     const demo = getDemoMultiMonthState();
     setWorkspaceState(demo);
+    setLastUsedRule(getLastUsedSplitRule(demo.budgetsByMonth));
+    promptedIncomeMonthsRef.current.clear();
     setSelectedMonth('2026-12');
     setSelectedDate(null);
     setActiveFilter('all');
@@ -465,6 +527,8 @@ export function App() {
     const currentMonth = getMonthYearKey();
     const zeroState = getZeroMultiMonthState(currentMonth);
     setWorkspaceState(zeroState);
+    setLastUsedRule(getLastUsedSplitRule(zeroState.budgetsByMonth));
+    promptedIncomeMonthsRef.current.clear();
     setSelectedMonth(currentMonth);
     setSelectedDate(null);
     setActiveFilter('all');
@@ -483,6 +547,8 @@ export function App() {
     setAuthUser(null);
     clearLocalBudgetState();
     setWorkspaceState(getZeroMultiMonthState(currentMonth));
+    setLastUsedRule({ ...DEFAULT_SPLIT_RULE });
+    promptedIncomeMonthsRef.current.clear();
     setSelectedMonth(currentMonth);
     setSelectedDate(null);
     setActiveFilter('all');
@@ -515,13 +581,31 @@ export function App() {
     );
   }
 
+  // Strict unauthenticated gate: only show the auth screen until the user signs in.
+  // Supabase session persistence/auto sign-in is handled by getSession() + onAuthStateChange above.
+  if (!authUser) {
+    return (
+      <>
+        <AuthModal
+          isOpen
+          gateMode
+          onClose={() => {
+            // Gate mode is non-dismissible.
+          }}
+        />
+        <AppToast notice={toastNotice} onDismiss={dismissToastNotice} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#090A0F] text-[#F3F4F6]">
       <main className="mx-auto max-w-[1120px] space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
         <HeaderControls
-          key={`${selectedMonth}-${currentMonthConfig.monthlyIncome.amount}`}
+          key={`${selectedMonth}-${currentMonthConfig.monthlyIncome.amount}-${lastUsedRule.needs}-${lastUsedRule.wants}-${lastUsedRule.savings}`}
           monthlyIncome={currentMonthConfig.monthlyIncome}
           splitRule={currentMonthConfig.splitRule}
+          lastUsedRule={lastUsedRule}
           username={displayUsername}
           isSyncing={isSyncingCloud}
           isEditingIncome={isEditingIncome}
@@ -531,6 +615,7 @@ export function App() {
           onUpdateIncome={handleUpdateIncome}
           onUpdateSplitRule={handleUpdateSplitRule}
           onOpenAuth={() => setIsAuthModalOpen(true)}
+          onOpenReport={() => setIsReportModalOpen(true)}
           onSignOut={() => void handleSignOut()}
         />
 
@@ -561,12 +646,15 @@ export function App() {
               monthlyIncome={currentMonthConfig.monthlyIncome}
               breakdown={breakdown}
               availableBalance={availableBalance}
+              userName={displayUsername}
             />
 
             <BucketSummaryGrid
               breakdown={breakdown}
               splitRule={currentMonthConfig.splitRule}
             />
+
+            <PositiveSavingsBanner savings={breakdown.savings} />
 
             <OverspendAlertBanner alerts={alerts} onInspectBucket={handleInspectBucket} />
 
@@ -611,6 +699,7 @@ export function App() {
             selectedMonth={selectedMonth}
             monthlyIncome={currentMonthConfig.monthlyIncome}
             breakdown={breakdown}
+            availableCash={availableBalance}
             monthTransactions={monthTransactions}
             alerts={alerts}
             onSelectMonth={handleSelectMonth}
@@ -622,6 +711,17 @@ export function App() {
 
       {isAuthModalOpen && (
         <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
+      )}
+
+      {isReportModalOpen && (
+        <ReportModal
+          isOpen={isReportModalOpen}
+          selectedMonth={selectedMonth}
+          workspaceState={workspaceState}
+          userName={displayUsername}
+          onClose={() => setIsReportModalOpen(false)}
+          onEmptyMonth={showWarningNotice}
+        />
       )}
 
       {rolloverPromptMonth && rolloverPrevious && (

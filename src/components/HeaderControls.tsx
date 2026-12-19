@@ -1,4 +1,4 @@
-import { Check, Clock, Cloud, LayoutDashboard, LogIn, LogOut, Pencil, TrendingUp, X } from 'lucide-react';
+import { Check, Clock, Cloud, FileDown, LayoutDashboard, LogIn, LogOut, Pencil, TrendingUp, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { DEFAULT_SPLIT_RULE, type MonthlyIncome, type SplitRule } from '../types/budget.ts';
 import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
@@ -9,6 +9,7 @@ export type AppTab = 'dashboard' | 'analytics';
 interface HeaderControlsProps {
   monthlyIncome: MonthlyIncome;
   splitRule: SplitRule;
+  lastUsedRule: SplitRule;
   username: string | null;
   isSyncing?: boolean;
   isEditingIncome: boolean;
@@ -18,6 +19,7 @@ interface HeaderControlsProps {
   onUpdateIncome: (amount: number) => void;
   onUpdateSplitRule: (rule: SplitRule) => void;
   onOpenAuth: () => void;
+  onOpenReport: () => void;
   onSignOut: () => void;
 }
 
@@ -30,6 +32,7 @@ const RULE_PRESETS: readonly { label: string; rule: SplitRule }[] = [
 export function HeaderControls({
   monthlyIncome,
   splitRule,
+  lastUsedRule,
   username,
   isSyncing = false,
   isEditingIncome,
@@ -39,6 +42,7 @@ export function HeaderControls({
   onUpdateIncome,
   onUpdateSplitRule,
   onOpenAuth,
+  onOpenReport,
   onSignOut,
 }: HeaderControlsProps) {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -119,16 +123,18 @@ export function HeaderControls({
 
   function handleRuleFieldChange(field: keyof SplitRule, rawValue: string) {
     const cleaned = rawValue === '' ? 0 : Math.max(0, Math.min(100, Math.round(Number(rawValue))));
-    setDraftRule((prev) => ({
-      ...prev,
+    const next = {
+      ...draftRule,
       [field]: Number.isFinite(cleaned) ? cleaned : 0,
-    }));
+    };
+    setDraftRule(next);
   }
 
   function handleRuleSubmit(event: FormEvent) {
     event.preventDefault();
     if (!isRuleValid) return;
-    onUpdateSplitRule({ ...draftRule });
+    const next = { ...draftRule };
+    onUpdateSplitRule(next);
     setIsRuleOpen(false);
   }
 
@@ -178,6 +184,14 @@ export function HeaderControls({
         </nav>
 
         <div className="order-2 flex flex-wrap items-center gap-2.5 sm:order-3">
+          <button
+            type="button"
+            onClick={onOpenReport}
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/[0.09] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#CBD5E1] transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
+          >
+            <FileDown className="h-3.5 w-3.5 text-[#60A5FA]" />
+            <span>Generate Report</span>
+          </button>
           {username ? (
             <>
               <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#E5E7EB]">
@@ -322,16 +336,29 @@ export function HeaderControls({
               </div>
 
               <div className="mt-3 flex flex-wrap gap-1.5">
-                {RULE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.label}
-                    type="button"
-                    onClick={() => setDraftRule({ ...preset.rule })}
-                    className="rounded-full border border-white/[0.08] bg-[#090A0F] px-2.5 py-1 text-xs text-[#9CA3AF] tabular-nums transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {RULE_PRESETS.map((preset) => {
+                  const isActive =
+                    draftRule.needs === preset.rule.needs &&
+                    draftRule.wants === preset.rule.wants &&
+                    draftRule.savings === preset.rule.savings;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => {
+                        const next = { ...preset.rule };
+                        setDraftRule(next);
+                      }}
+                      className={`rounded-full border px-2.5 py-1 text-xs tabular-nums whitespace-nowrap transition cursor-pointer ${
+                        isActive
+                          ? 'border-[#3B82F6]/50 bg-[#142038] text-[#60A5FA]'
+                          : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-[#3B82F6]/40 hover:text-white'
+                      }`}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
               </div>
 
               <form onSubmit={handleRuleSubmit} className="mt-4 space-y-3">
@@ -408,24 +435,47 @@ export function HeaderControls({
                   </span>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsRuleOpen(false);
-                      setDraftRule(splitRule);
-                    }}
-                    className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={!isRuleValid}
-                    className="rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
-                  >
-                    Apply Rule
-                  </button>
+                <div className="flex items-center justify-between gap-3 pt-1">
+                  {(() => {
+                    const isLastUsedActive =
+                      draftRule.needs === lastUsedRule.needs &&
+                      draftRule.wants === lastUsedRule.wants &&
+                      draftRule.savings === lastUsedRule.savings;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setDraftRule({ ...lastUsedRule })}
+                        className={`rounded-full border px-2.5 py-1 text-[11px] tabular-nums whitespace-nowrap transition cursor-pointer ${
+                          isLastUsedActive
+                            ? 'border-[#3B82F6]/50 bg-[#142038] text-[#60A5FA]'
+                            : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-[#3B82F6]/40 hover:text-white'
+                        }`}
+                        title="Apply last used rule"
+                        aria-label={`Apply last used rule ${lastUsedRule.needs} / ${lastUsedRule.wants} / ${lastUsedRule.savings}`}
+                      >
+                        Last used: {lastUsedRule.needs} / {lastUsedRule.wants} / {lastUsedRule.savings}
+                      </button>
+                    );
+                  })()}
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsRuleOpen(false);
+                        setDraftRule(splitRule);
+                      }}
+                      className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={!isRuleValid}
+                      className="rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-semibold text-white transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-40 cursor-pointer"
+                    >
+                      Apply Rule
+                    </button>
+                  </div>
                 </div>
               </form>
             </div>

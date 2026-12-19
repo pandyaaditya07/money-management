@@ -8,11 +8,18 @@ interface AuthModalProps {
   isOpen: boolean;
   initialTab?: AuthTab;
   onClose: () => void;
+  /** When true, renders as a non-dismissible full-screen auth gate (no close button / backdrop dismiss). */
+  gateMode?: boolean;
 }
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
-export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalProps) {
+export function AuthModal({
+  isOpen,
+  initialTab = 'signin',
+  onClose,
+  gateMode = false,
+}: AuthModalProps) {
   const [activeTab, setActiveTab] = useState<AuthTab>(initialTab);
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
@@ -27,7 +34,7 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
   const [showResendConfirm, setShowResendConfirm] = useState(false);
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || gateMode) return;
 
     function handleEscape(event: KeyboardEvent) {
       if (event.key === 'Escape') {
@@ -37,7 +44,7 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
 
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose]);
+  }, [gateMode, isOpen, onClose]);
 
   if (!isOpen) {
     return null;
@@ -52,12 +59,42 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
     setShowResendConfirm(false);
   }
 
+  function getMissingRequiredFields(tab: AuthTab): string[] {
+    const missing: string[] = [];
+    if (tab === 'register' && !username.trim()) {
+      missing.push('Name');
+    }
+    if (!email.trim()) {
+      missing.push('Email-ID');
+    }
+    if (!password.trim()) {
+      missing.push('Password');
+    }
+    return missing;
+  }
+
+  function formatMissingFieldsMessage(missing: string[]): string {
+    if (missing.length === 1) {
+      return `${missing[0]} is required. Please enter it before continuing.`;
+    }
+    if (missing.length === 2) {
+      return `${missing[0]} and ${missing[1]} are required. Please enter them before continuing.`;
+    }
+    return `${missing.slice(0, -1).join(', ')}, and ${missing[missing.length - 1]} are required. Please enter them before continuing.`;
+  }
+
   async function handleSignIn(event: FormEvent) {
     event.preventDefault();
     setErrorMsg(null);
     setInfoMsg(null);
     setShowCredentialRecovery(false);
     setShowResendConfirm(false);
+
+    const missing = getMissingRequiredFields('signin');
+    if (missing.length > 0) {
+      setErrorMsg(formatMissingFieldsMessage(missing));
+      return;
+    }
 
     if (!supabase || !isSupabaseConfigured) {
       setErrorMsg(
@@ -69,11 +106,6 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
     const trimmedEmail = email.trim().toLowerCase();
     if (!EMAIL_REGEX.test(trimmedEmail)) {
       setErrorMsg('Please enter a valid email address.');
-      return;
-    }
-
-    if (!password) {
-      setErrorMsg('Please enter your password.');
       return;
     }
 
@@ -119,6 +151,12 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
     setShowCredentialRecovery(false);
     setShowResendConfirm(false);
 
+    const missing = getMissingRequiredFields('register');
+    if (missing.length > 0) {
+      setErrorMsg(formatMissingFieldsMessage(missing));
+      return;
+    }
+
     if (!supabase || !isSupabaseConfigured) {
       setErrorMsg(
         'Supabase is not configured yet. Add VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY to your .env file.',
@@ -128,11 +166,6 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
 
     const trimmedUsername = username.trim();
     const trimmedEmail = email.trim().toLowerCase();
-
-    if (!trimmedUsername) {
-      setErrorMsg('Username is required.');
-      return;
-    }
 
     if (!EMAIL_REGEX.test(trimmedEmail)) {
       setErrorMsg('Please enter a valid email address.');
@@ -250,14 +283,39 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
       role="dialog"
       aria-modal="true"
       aria-label="Account authentication"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className={
+        gateMode
+          ? 'flex min-h-screen w-full items-center justify-center bg-[#090A0F] px-4 py-8 sm:px-6 sm:py-10'
+          : 'fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm'
+      }
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) {
+        if (!gateMode && e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="w-full max-w-md rounded-[22px] border border-white/10 bg-[#12151E] p-6 shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:p-7">
+      <div
+        className={
+          gateMode
+            ? 'mx-auto w-full max-w-md'
+            : 'w-full max-w-md rounded-[22px] border border-white/10 bg-[#12151E] p-6 shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:p-7'
+        }
+      >
+        {gateMode && (
+          <div className="mb-8 text-center">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#60A5FA]">
+              Money Management
+            </p>
+            <h1 className="mt-3 text-3xl font-bold tracking-tight text-white sm:text-[34px]">
+              Sign in to continue
+            </h1>
+            <p className="mt-2 text-sm text-[#8A94A6]">
+              Access your dashboard, analytics, and saved budget data securely.
+            </p>
+          </div>
+        )}
+
+        <div className={gateMode ? 'rounded-[22px] border border-white/10 bg-[#12151E] p-6 shadow-[0_28px_80px_rgba(0,0,0,0.75)] sm:p-7' : ''}>
         {/* Header */}
         <div className="flex items-start justify-between gap-3">
           <div>
@@ -268,14 +326,16 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
               Sync your income, split rule, and expenses securely across devices.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close authentication modal"
-            className="rounded-lg p-1.5 text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {!gateMode && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close authentication modal"
+              className="rounded-lg p-1.5 text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          )}
         </div>
 
         {!isSupabaseConfigured && (
@@ -430,14 +490,34 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
               </div>
             </div>
 
+            {infoMsg && (
+              <div className="rounded-xl border border-[#10B981]/30 bg-[#0D241F] p-3 text-xs text-[#6EE7B7]">
+                {infoMsg}
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isSubmitting}
+              className="w-full rounded-xl bg-[#2563EB] py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(37,99,235,0.4)] transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
+            >
+              {isSubmitting
+                ? activeTab === 'signin'
+                  ? 'Signing In...'
+                  : 'Creating Account...'
+                : activeTab === 'signin'
+                  ? 'Sign In'
+                  : 'Create Account'}
+            </button>
+
             {errorMsg && (
               <div
                 role="alert"
-                className="rounded-xl border border-[#F43F5E]/30 bg-[#26131C] p-3 text-xs text-[#FDA4AF]"
+                className="rounded-xl border border-[#F43F5E]/40 bg-[#2A121A] p-3 text-xs text-[#FCA5A5]"
               >
                 <div className="flex items-start gap-2">
                   <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#FB7185]" />
-                  <span>{errorMsg}</span>
+                  <span className="font-medium">{errorMsg}</span>
                 </div>
 
                 {showCredentialRecovery && activeTab === 'signin' && (
@@ -472,28 +552,9 @@ export function AuthModal({ isOpen, initialTab = 'signin', onClose }: AuthModalP
                 )}
               </div>
             )}
-
-            {infoMsg && (
-              <div className="rounded-xl border border-[#10B981]/30 bg-[#0D241F] p-3 text-xs text-[#6EE7B7]">
-                {infoMsg}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={isSubmitting || !isSupabaseConfigured}
-              className="w-full rounded-xl bg-[#2563EB] py-2.5 text-sm font-semibold text-white shadow-[0_0_24px_rgba(37,99,235,0.4)] transition hover:bg-[#1D4ED8] disabled:cursor-not-allowed disabled:opacity-45 cursor-pointer"
-            >
-              {isSubmitting
-                ? activeTab === 'signin'
-                  ? 'Signing In...'
-                  : 'Creating Account...'
-                : activeTab === 'signin'
-                  ? 'Sign In'
-                  : 'Create Account'}
-            </button>
           </form>
         )}
+        </div>
       </div>
     </div>
   );
