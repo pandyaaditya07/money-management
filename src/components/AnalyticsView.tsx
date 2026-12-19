@@ -21,6 +21,7 @@ import type {
 import { buildCumulativeMonthSeries, type CumulativeTrendPoint } from '../utils/analyticsUtils.ts';
 import { formatINR } from '../utils/budgetEngine.ts';
 import { OverspendAlertBanner } from './OverspendAlertBanner.tsx';
+import { PositiveSavingsBanner } from './PositiveSavingsBanner.tsx';
 import {
   formatMonthYearLabel,
   getMonthYearKey,
@@ -57,6 +58,7 @@ interface AnalyticsViewProps {
   selectedMonth: string;
   monthlyIncome: MonthlyIncome;
   breakdown: BudgetBreakdown;
+  availableCash: number;
   monthTransactions: readonly Transaction[];
   alerts: readonly OverspendAlert[];
   onSelectMonth: (monthYear: string) => void;
@@ -137,6 +139,7 @@ export function AnalyticsView({
   selectedMonth,
   monthlyIncome,
   breakdown,
+  availableCash,
   monthTransactions,
   alerts,
   onSelectMonth,
@@ -318,8 +321,22 @@ export function AnalyticsView({
               {formatINR(breakdown.savings.actual)}
             </div>
           </div>
+          <div>
+            <div className="text-[10px] font-semibold tracking-wider text-[#6B7280] uppercase">
+              Unallocated Cash
+            </div>
+            <div
+              className={`mt-0.5 text-sm font-bold tabular-nums ${
+                availableCash < 0 ? 'text-[#FB7185]' : 'text-[#34D399]'
+              }`}
+            >
+              {formatINR(availableCash)}
+            </div>
+          </div>
         </div>
       </section>
+
+      <PositiveSavingsBanner savings={breakdown.savings} />
 
       <OverspendAlertBanner alerts={alerts} onInspectBucket={onInspectBucket} />
 

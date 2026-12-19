@@ -430,9 +430,11 @@ function buildTotalIncomeRebalanceGuidance(
 }
 
 /**
- * Generates overspend diagnosis alerts whenever Needs, Wants, or Savings & Investments
- * exceeds its target ceiling, or whenever total combined outflow across all buckets
+ * Generates overspend diagnosis alerts whenever Needs or Wants exceeds its target
+ * ceiling, or whenever total combined outflow across all buckets
  * (`needsActual + wantsActual + savingsActual`) exceeds `monthlyIncome`.
+ * Extra Savings & Investments allocations are surfaced as a positive banner instead
+ * of an overspend alert.
  */
 export function generateOverspendAlerts(
   monthlyIncome: MonthlyIncome | number,
@@ -441,7 +443,7 @@ export function generateOverspendAlerts(
 ): OverspendAlert[] {
   const income = resolveIncomeAmount(monthlyIncome);
   const breakdown = calculateAllBucketSummaries(income, splitRule, transactions);
-  const monitoredBuckets: readonly BucketType[] = ['needs', 'wants', 'savings'];
+  const monitoredBuckets: readonly BucketType[] = ['needs', 'wants'];
   const alerts: OverspendAlert[] = [];
 
   const totalAllocated =
@@ -655,6 +657,22 @@ export function findPreviousMonthBudget(
 
   const config = budgetsByMonth[latestKey];
   return config ? { monthYear: latestKey, config } : null;
+}
+
+/**
+ * Returns the most recently used split rule across all configured months.
+ * "Most recent" is determined by the latest `YYYY-MM` key present.
+ */
+export function getLastUsedSplitRule(
+  budgetsByMonth: Record<string, MonthlyBudgetConfig>,
+): SplitRule {
+  const keys = Object.keys(budgetsByMonth)
+    .filter((key) => /^\d{4}-\d{2}$/.test(key))
+    .sort((a, b) => b.localeCompare(a));
+
+  const latestKey = keys[0];
+  const config = latestKey ? budgetsByMonth[latestKey] : null;
+  return config ? { ...config.splitRule } : { ...DEFAULT_SPLIT_RULE };
 }
 
 /**

@@ -8,6 +8,7 @@ interface AvailableBalanceCardProps {
   monthlyIncome: MonthlyIncome;
   breakdown: BudgetBreakdown;
   availableBalance: number;
+  userName: string | null;
 }
 
 export function AvailableBalanceCard({
@@ -15,6 +16,7 @@ export function AvailableBalanceCard({
   monthlyIncome,
   breakdown,
   availableBalance,
+  userName,
 }: AvailableBalanceCardProps) {
   const totalOutflow =
     breakdown.needs.actual + breakdown.wants.actual + breakdown.savings.actual;
@@ -110,6 +112,15 @@ export function AvailableBalanceCard({
           </div>
         </div>
       </div>
+
+      {isNegative && (
+        <div
+          role="alert"
+          className="mt-4 rounded-xl border border-[#F43F5E]/30 bg-[#351722]/70 px-4 py-3 text-sm font-semibold text-[#FB7185] tabular-nums"
+        >
+          Dear {userName ?? 'User'}, you are in dept of {formatINR(Math.abs(availableBalance))}
+        </div>
+      )}
     </section>
   );
 }
