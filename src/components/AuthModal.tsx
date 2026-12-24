@@ -1,6 +1,9 @@
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, Mail, User, X } from 'lucide-react';
+import { AlertCircle, Briefcase, Building2, CheckCircle2, Eye, EyeOff, Lock, Mail, User, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase.ts';
+import { createDefaultBusinessWorkspaceState, DEFAULT_BUSINESS_PROFILE, type Profession } from '../types/business.ts';
+import { parseAmountInput } from '../utils/budgetEngine.ts';
+import { saveLocalBusinessWorkspace, savePendingBusinessProfile } from '../utils/businessStore.ts';
 
 type AuthTab = 'signin' | 'register';
 
@@ -25,6 +28,9 @@ export function AuthModal({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [profession, setProfession] = useState<Profession | null>(null);
+  const [businessName, setBusinessName] = useState('');
+  const [openingCashBalance, setOpeningCashBalance] = useState('0');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,6 +69,12 @@ export function AuthModal({
     const missing: string[] = [];
     if (tab === 'register' && !username.trim()) {
       missing.push('Name');
+    }
+    if (tab === 'register' && !profession) {
+      missing.push('Profession');
+    }
+    if (tab === 'register' && profession === 'business' && !businessName.trim()) {
+      missing.push('Business Name');
     }
     if (!email.trim()) {
       missing.push('Email-ID');
@@ -172,10 +184,39 @@ export function AuthModal({
       return;
     }
 
+    if (!profession) {
+      setErrorMsg('Please choose your profession (Job Working or Business) before continuing.');
+      return;
+    }
+
+    const trimmedBusinessName = businessName.trim();
+    if (profession === 'business' && !trimmedBusinessName) {
+      setErrorMsg('Business Name is required for Business accounts.');
+      return;
+    }
+    const parsedOpeningCash =
+      openingCashBalance.trim() === '' ? 0 : parseAmountInput(openingCashBalance);
+    if (
+      profession === 'business' &&
+      (Number.isNaN(parsedOpeningCash) || parsedOpeningCash < 0)
+    ) {
+      setErrorMsg('Opening cash balance must be a valid non-negative amount.');
+      return;
+    }
+
     if (password.length < 8) {
       setErrorMsg('Password must be at least 8 characters long.');
       return;
     }
+
+    const initialBusinessWorkspace = {
+      ...createDefaultBusinessWorkspaceState(),
+      profile: {
+        ...DEFAULT_BUSINESS_PROFILE,
+        businessName: trimmedBusinessName,
+        openingCashBalance: profession === 'business' ? parsedOpeningCash : 0,
+      },
+    };
 
     setIsSubmitting(true);
     try {
@@ -185,6 +226,10 @@ export function AuthModal({
         options: {
           data: {
             username: trimmedUsername,
+            profession,
+            ...(profession === 'business'
+              ? { business_workspace: initialBusinessWorkspace }
+              : {}),
           },
           emailRedirectTo: window.location.origin,
         },
@@ -210,11 +255,39 @@ export function AuthModal({
       }
 
       if (data.session) {
+        // Cache locally for immediate post-signup routing and offline/reload safety.
+        try {
+          window.localStorage.setItem(
+            `money_management_profession_v1:${data.session.user.id}`,
+            profession,
+          );
+          if (profession === 'business') {
+            saveLocalBusinessWorkspace(data.session.user.id, initialBusinessWorkspace);
+          }
+        } catch {
+          // Ignore local cache failures.
+        }
         setPassword('');
         onClose();
         return;
       }
 
+      // Email-confirmation flow: keep a short-lived local hint so the first
+      // verified sign-in can still complete onboarding seamlessly on this device.
+      try {
+        window.localStorage.setItem(
+          `money_management_pending_profession_v1:${trimmedEmail}`,
+          profession,
+        );
+      } catch {
+        // Ignore local cache failures.
+      }
+      if (profession === 'business') {
+        savePendingBusinessProfile(trimmedEmail, {
+          businessName: trimmedBusinessName,
+          openingCashBalance: parsedOpeningCash,
+        });
+      }
       setPendingVerificationEmail(trimmedEmail);
       setPassword('');
     } catch {
@@ -438,6 +511,83 @@ export function AuthModal({
                     required
                   />
                 </div>
+              </div>
+            )}
+
+            {activeTab === 'register' && (
+              <div>
+                <p className="block text-xs font-medium text-[#9CA3AF]">
+                  Profession <span className="text-[#FB7185]">*</span>
+                </p>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProfession('job')}
+                    aria-pressed={profession === 'job'}
+                    className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      profession === 'job'
+                        ? 'border-[#3B82F6]/55 bg-[#142038] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]'
+                        : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    <Briefcase className="h-4 w-4" />
+                    <span>Job Working</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfession('business')}
+                    aria-pressed={profession === 'business'}
+                    className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      profession === 'business'
+                        ? 'border-[#3B82F6]/55 bg-[#142038] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]'
+                        : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    <Building2 className="h-4 w-4" />
+                    <span>Business</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                  Choose one. You can switch later from the header.
+                </p>
+              </div>
+            )}
+
+            {activeTab === 'register' && profession === 'business' && (
+              <div className="space-y-3 rounded-2xl border border-[#34D399]/20 bg-[#0B1714] p-3.5">
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                    Business Name <span className="text-[#FB7185]">*</span>
+                  </span>
+                  <input
+                    id="auth-business-name"
+                    type="text"
+                    autoComplete="organization"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder="e.g. Sharma Auto Parts"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                    Opening Cash Balance (₹)
+                  </span>
+                  <input
+                    id="auth-opening-cash"
+                    type="text"
+                    inputMode="decimal"
+                    value={openingCashBalance}
+                    onChange={(e) => setOpeningCashBalance(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+                  />
+                </label>
+                <p className="text-[11px] leading-relaxed text-[#8A94A6]">
+                  Cash-only starting balance (defaults to ₹0). It adds to Business Cash / Balance
+                  and <span className="text-[#E5E7EB]">never affects net profit</span>.
+                </p>
               </div>
             )}
 

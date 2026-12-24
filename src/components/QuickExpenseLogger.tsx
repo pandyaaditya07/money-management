@@ -1,5 +1,5 @@
 import { Calendar, Clock } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useNow } from '../hooks/useNow.ts';
 import type { BucketType, SplitRule, Transaction } from '../types/budget.ts';
 import { parseAmountInput } from '../utils/budgetEngine.ts';
@@ -23,6 +23,7 @@ interface QuickExpenseLoggerProps {
   onBlockedFutureDate: () => void;
   onEntryLogged: (message: string) => void;
   onValidationError: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const BUCKET_OPTIONS: readonly {
@@ -109,6 +110,7 @@ export function QuickExpenseLogger({
   onBlockedFutureDate,
   onEntryLogged,
   onValidationError,
+  onDirtyChange,
 }: QuickExpenseLoggerProps) {
   const [amountInput, setAmountInput] = useState('');
   const [titleInput, setTitleInput] = useState('');
@@ -117,6 +119,17 @@ export function QuickExpenseLogger({
   const [customTime, setCustomTime] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const amountRef = useRef<HTMLInputElement>(null);
+
+  const isDirty =
+    amountInput.trim().length > 0 ||
+    titleInput.trim().length > 0 ||
+    customDate !== null ||
+    customTime !== null;
+
+  // Report dirtiness to parent so mode switching can confirm before discarding.
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
 
   const now = useNow();
   const todayKey = getLocalDateKey(now);
