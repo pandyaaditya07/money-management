@@ -41,6 +41,7 @@ interface ActivityFeedProps {
   onClearAllData: () => void;
   onBlockedFutureDate: () => void;
   onValidationError: (message: string) => void;
+  onEditingChange?: (isEditing: boolean) => void;
 }
 
 const DESCRIPTION_REQUIRED_MESSAGE =
@@ -132,10 +133,12 @@ export function ActivityFeed({
     setDraftBucket(tx.bucket);
     setDraftDate(getTransactionDateKey(tx));
     setDraftTime(getTransactionTime24(tx) ?? '12:00');
+    onEditingChange?.(true);
   }
 
   function cancelEditing() {
     setEditingId(null);
+    onEditingChange?.(false);
   }
 
   function saveEditing(event: FormEvent, originalTx: Transaction) {

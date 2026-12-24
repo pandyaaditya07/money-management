@@ -6,10 +6,12 @@ import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { AvailableBalanceCard } from './components/AvailableBalanceCard.tsx';
 import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
+import { BusinessModeShell } from './components/BusinessModeShell.tsx';
 import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx';
 import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
 import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
 import { MonthRolloverModal } from './components/MonthRolloverModal.tsx';
+import { ProfessionOnboardingModal } from './components/ProfessionOnboardingModal.tsx';
 import { ReportModal } from './components/ReportModal.tsx';
 import { OverspendAlertBanner } from './components/OverspendAlertBanner.tsx';
 import { PositiveSavingsBanner } from './components/PositiveSavingsBanner.tsx';
@@ -32,6 +34,15 @@ import {
   type SplitRule,
   type Transaction,
 } from './types/budget.ts';
+import { createDefaultBusinessWorkspaceState, type BusinessWorkspaceState, type Profession } from './types/business.ts';
+import {
+  clearPendingProfession,
+  persistUserProfession,
+  professionLabel,
+  readPendingProfession,
+  resolveUserProfession,
+} from './utils/profession.ts';
+import { loadBusinessWorkspace } from './utils/businessStore.ts';
 import {
   calculateAllBucketSummaries,
   calculateAvailableBalance,
@@ -77,6 +88,15 @@ export function App() {
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [isReportModalOpen, setIsReportModalOpen] = useState(false);
 
+  // v2.0 profession (Phase 1): 'job' = existing budget workspace, 'business' = isolated shell.
+  const [profession, setProfession] = useState<Profession | null>(null);
+  const [isProfessionReady, setIsProfessionReady] = useState(false);
+  const [isSavingProfession, setIsSavingProfession] = useState(false);
+  const [businessWorkspace, setBusinessWorkspace] = useState<BusinessWorkspaceState>(() =>
+    createDefaultBusinessWorkspaceState(),
+  );
+  const [isBusinessWorkspaceLoading, setIsBusinessWorkspaceLoading] = useState(false);
+
   const [workspaceState, setWorkspaceState] = useState<MultiMonthBudgetState>(() =>
     loadMultiMonthBudgetState(initialMonth),
   );
@@ -89,6 +109,11 @@ export function App() {
   const [activeTab, setActiveTab] = useState<AppTab>('dashboard');
   const [isEditingIncome, setIsEditingIncome] = useState(false);
   const [rolloverPromptMonth, setRolloverPromptMonth] = useState<string | null>(null);
+
+  // Unsaved-change tracking for safe mode switching (Phase 1 requirement).
+  const [isQuickLoggerDirty, setIsQuickLoggerDirty] = useState(false);
+  const [isActivityEditing, setIsActivityEditing] = useState(false);
+  const [isSplitRuleEditorOpen, setIsSplitRuleEditorOpen] = useState(false);
 
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -136,8 +161,45 @@ export function App() {
 
     setIsSyncingCloud(true);
     setSyncError(null);
+    setIsProfessionReady(false);
 
     try {
+      // Resolve profession (Supabase metadata -> local cache -> pending email-confirmation hint).
+      let resolvedProfession = resolveUserProfession(user);
+      if (!resolvedProfession) {
+        const pending = readPendingProfession(user.email);
+        if (pending) {
+          try {
+            await persistUserProfession(user.id, pending);
+            clearPendingProfession(user.email);
+            resolvedProfession = pending;
+          } catch {
+            // If cloud metadata write fails, still use local cache for this device/session.
+            resolvedProfession = pending;
+          }
+        }
+      }
+
+      if (activeUserIdRef.current === user.id) {
+        setProfession(resolvedProfession);
+        setIsProfessionReady(true);
+      }
+
+      // Load isolated business workspace (safe local/cloud fallback). Does not touch Job state.
+      if (activeUserIdRef.current === user.id) {
+        setIsBusinessWorkspaceLoading(true);
+        try {
+          const bw = await loadBusinessWorkspace(user.id);
+          if (activeUserIdRef.current === user.id) {
+            setBusinessWorkspace(bw);
+          }
+        } finally {
+          if (activeUserIdRef.current === user.id) {
+            setIsBusinessWorkspaceLoading(false);
+          }
+        }
+      }
+
       const cloudState = await fetchOrCreateUserWorkspaceState(user, getMonthYearKey());
       if (activeUserIdRef.current === user.id) {
         setWorkspaceState(cloudState);
@@ -154,6 +216,10 @@ export function App() {
         const message =
           error instanceof Error ? error.message : 'Unable to load your saved cloud budget.';
         setSyncError(`Cloud sync error: ${message}`);
+        // Still allow app to continue; profession may be resolved from local fallback.
+        const fallbackProfession = resolveUserProfession(user);
+        setProfession((prev) => prev ?? fallbackProfession);
+        setIsProfessionReady(true);
       }
     } finally {
       if (activeUserIdRef.current === user.id) {
@@ -200,6 +266,14 @@ export function App() {
         clearLocalBudgetState();
         setWorkspaceState(getZeroMultiMonthState(currentMonth));
         setLastUsedRule({ ...DEFAULT_SPLIT_RULE });
+        setProfession(null);
+        setIsProfessionReady(false);
+        setIsSavingProfession(false);
+        setBusinessWorkspace(createDefaultBusinessWorkspaceState());
+        setIsBusinessWorkspaceLoading(false);
+        setIsQuickLoggerDirty(false);
+        setIsActivityEditing(false);
+        setIsSplitRuleEditorOpen(false);
         promptedIncomeMonthsRef.current.clear();
         setSelectedMonth(currentMonth);
         setSelectedDate(null);
@@ -548,6 +622,14 @@ export function App() {
     clearLocalBudgetState();
     setWorkspaceState(getZeroMultiMonthState(currentMonth));
     setLastUsedRule({ ...DEFAULT_SPLIT_RULE });
+    setProfession(null);
+    setIsProfessionReady(false);
+    setIsSavingProfession(false);
+    setBusinessWorkspace(createDefaultBusinessWorkspaceState());
+    setIsBusinessWorkspaceLoading(false);
+    setIsQuickLoggerDirty(false);
+    setIsActivityEditing(false);
+    setIsSplitRuleEditorOpen(false);
     promptedIncomeMonthsRef.current.clear();
     setSelectedMonth(currentMonth);
     setSelectedDate(null);
@@ -559,6 +641,69 @@ export function App() {
     if (supabase) {
       await supabase.auth.signOut();
     }
+  }
+
+  function hasUnsavedJobChanges(): boolean {
+    return isEditingIncome || isQuickLoggerDirty || isActivityEditing || isSplitRuleEditorOpen;
+  }
+
+  async function handleProfessionChoice(next: Profession) {
+    if (!authUser) return;
+    setIsSavingProfession(true);
+    setSyncError(null);
+    try {
+      await persistUserProfession(authUser.id, next);
+      // Keep local in-memory user metadata coherent for this session.
+      setAuthUser((prev) =>
+        prev ? ({ ...prev, user_metadata: { ...(prev.user_metadata ?? {}), profession: next } } as User) : prev,
+      );
+      setProfession(next);
+      setIsProfessionReady(true);
+      showSuccessNotice(`Profession saved: ${professionLabel(next)}.`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Unable to save profession.';
+      // Local cache was still written by persistUserProfession; allow continuation on this device.
+      setProfession(next);
+      setIsProfessionReady(true);
+      setSyncError(`Profession saved locally, but cloud sync failed: ${message}`);
+    } finally {
+      setIsSavingProfession(false);
+    }
+  }
+
+  function handleSwitchProfession(target: Profession) {
+    if (!profession || target === profession) return;
+
+    if (hasUnsavedJobChanges()) {
+      const confirmed = window.confirm(`Discard unsaved changes and switch to ${professionLabel(target)}?`);
+      if (!confirmed) return;
+    }
+
+    // Discard transient UI edits when switching modes (data remains intact per mode).
+    setIsEditingIncome(false);
+    setIsSplitRuleEditorOpen(false);
+    setIsQuickLoggerDirty(false);
+    setIsActivityEditing(false);
+    setIsAuthModalOpen(false);
+    setIsReportModalOpen(false);
+    setRolloverPromptMonth(null);
+    setActiveFilter('all');
+    setSelectedDate(null);
+    setSyncError(null);
+
+    void (async () => {
+      await handleProfessionChoice(target);
+      // When entering business mode, ensure workspace is loaded (isolated from job state).
+      if (target === 'business' && authUser) {
+        setIsBusinessWorkspaceLoading(true);
+        try {
+          const bw = await loadBusinessWorkspace(authUser.id);
+          setBusinessWorkspace(bw);
+        } finally {
+          setIsBusinessWorkspaceLoading(false);
+        }
+      }
+    })();
   }
 
   function handleInspectBucket(scope: OverspendScope) {
@@ -598,15 +743,37 @@ export function App() {
     );
   }
 
+  // One-time profession onboarding for existing/new authenticated users with no saved profession.
+  if (!isProfessionReady) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center bg-[#090A0F] px-4 text-[#F3F4F6]">
+        <div className="flex flex-col items-center gap-3 rounded-2xl border border-white/[0.08] bg-[#12151E] px-8 py-6 shadow-[0_20px_60px_rgba(0,0,0,0.6)]">
+          <Loader2 className="h-6 w-6 animate-spin text-[#60A5FA]" />
+          <p className="text-sm font-medium text-[#CBD5E1]">Loading your workspace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!profession) {
+    return (
+      <>
+        <ProfessionOnboardingModal isSaving={isSavingProfession} onChoose={handleProfessionChoice} />
+        <AppToast notice={toastNotice} onDismiss={dismissToastNotice} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#090A0F] text-[#F3F4F6]">
       <main className="mx-auto max-w-[1120px] space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
         <HeaderControls
-          key={`${selectedMonth}-${currentMonthConfig.monthlyIncome.amount}-${lastUsedRule.needs}-${lastUsedRule.wants}-${lastUsedRule.savings}`}
+          key={`${selectedMonth}-${currentMonthConfig.monthlyIncome.amount}-${lastUsedRule.needs}-${lastUsedRule.wants}-${lastUsedRule.savings}-${profession}`}
           monthlyIncome={currentMonthConfig.monthlyIncome}
           splitRule={currentMonthConfig.splitRule}
           lastUsedRule={lastUsedRule}
           username={displayUsername}
+          profession={profession}
           isSyncing={isSyncingCloud}
           isEditingIncome={isEditingIncome}
           activeTab={activeTab}
@@ -614,8 +781,10 @@ export function App() {
           onEditingIncomeChange={setIsEditingIncome}
           onUpdateIncome={handleUpdateIncome}
           onUpdateSplitRule={handleUpdateSplitRule}
+          onSplitRuleEditorOpenChange={setIsSplitRuleEditorOpen}
+          onSwitchProfession={handleSwitchProfession}
           onOpenAuth={() => setIsAuthModalOpen(true)}
-          onOpenReport={() => setIsReportModalOpen(true)}
+          onOpenReport={() => { if (profession === 'business') { showWarningNotice('Reports are available in Job mode in v2.0 Phase 1.'); return; } setIsReportModalOpen(true); }}
           onSignOut={() => void handleSignOut()}
         />
 
@@ -639,7 +808,18 @@ export function App() {
           </div>
         )}
 
-        {activeTab === 'dashboard' ? (
+        {profession === 'business' ? (
+          isBusinessWorkspaceLoading ? (
+            <div className="flex items-center justify-center rounded-2xl border border-white/[0.08] bg-[#12151E] px-6 py-16">
+              <div className="flex items-center gap-3 text-sm text-[#CBD5E1]">
+                <Loader2 className="h-5 w-5 animate-spin text-[#34D399]" />
+                <span>Loading business workspace...</span>
+              </div>
+            </div>
+          ) : (
+            <BusinessModeShell username={displayUsername} workspace={businessWorkspace} />
+          )
+        ) : activeTab === 'dashboard' ? (
           <>
             <AvailableBalanceCard
               selectedMonth={selectedMonth}
@@ -675,6 +855,7 @@ export function App() {
               onBlockedFutureDate={showFutureDateNotice}
               onEntryLogged={showSuccessNotice}
               onValidationError={showWarningNotice}
+              onDirtyChange={setIsQuickLoggerDirty}
             />
 
             <div ref={activityContainerRef} className="scroll-mt-6">
@@ -691,6 +872,7 @@ export function App() {
                 onClearAllData={handleClearAllData}
                 onBlockedFutureDate={showFutureDateNotice}
                 onValidationError={showWarningNotice}
+                onEditingChange={setIsActivityEditing}
               />
             </div>
           </>

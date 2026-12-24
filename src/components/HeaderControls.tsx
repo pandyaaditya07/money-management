@@ -1,6 +1,7 @@
-import { Check, Clock, Cloud, FileDown, LayoutDashboard, LogIn, LogOut, Pencil, TrendingUp, X } from 'lucide-react';
+import { Briefcase, Building2, Check, Clock, Cloud, FileDown, LayoutDashboard, LogIn, LogOut, Pencil, TrendingUp, X } from 'lucide-react';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { DEFAULT_SPLIT_RULE, type MonthlyIncome, type SplitRule } from '../types/budget.ts';
+import type { Profession } from '../types/business.ts';
 import { calculateBucketTargets, formatINR } from '../utils/budgetEngine.ts';
 import { formatLiveClockHeader } from '../utils/dateUtils.ts';
 
@@ -11,6 +12,7 @@ interface HeaderControlsProps {
   splitRule: SplitRule;
   lastUsedRule: SplitRule;
   username: string | null;
+  profession: Profession;
   isSyncing?: boolean;
   isEditingIncome: boolean;
   activeTab: AppTab;
@@ -18,6 +20,8 @@ interface HeaderControlsProps {
   onEditingIncomeChange: (editing: boolean) => void;
   onUpdateIncome: (amount: number) => void;
   onUpdateSplitRule: (rule: SplitRule) => void;
+  onSplitRuleEditorOpenChange?: (open: boolean) => void;
+  onSwitchProfession: (target: Profession) => void;
   onOpenAuth: () => void;
   onOpenReport: () => void;
   onSignOut: () => void;
@@ -34,6 +38,7 @@ export function HeaderControls({
   splitRule,
   lastUsedRule,
   username,
+  profession,
   isSyncing = false,
   isEditingIncome,
   activeTab,
@@ -41,6 +46,8 @@ export function HeaderControls({
   onEditingIncomeChange,
   onUpdateIncome,
   onUpdateSplitRule,
+  onSplitRuleEditorOpenChange,
+  onSwitchProfession,
   onOpenAuth,
   onOpenReport,
   onSignOut,
@@ -52,6 +59,11 @@ export function HeaderControls({
   const [isRuleOpen, setIsRuleOpen] = useState(false);
   const [draftRule, setDraftRule] = useState<SplitRule>(splitRule);
   const rulePopoverRef = useRef<HTMLDivElement>(null);
+
+  function setRuleOpen(next: boolean) {
+    setIsRuleOpen(next);
+    onSplitRuleEditorOpenChange?.(next);
+  }
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -72,14 +84,14 @@ export function HeaderControls({
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        setIsRuleOpen(false);
+        setRuleOpen(false);
         setDraftRule(splitRule);
       }
     }
 
     function handlePointerDown(event: MouseEvent) {
       if (rulePopoverRef.current && !rulePopoverRef.current.contains(event.target as Node)) {
-        setIsRuleOpen(false);
+        setRuleOpen(false);
         setDraftRule(splitRule);
       }
     }
@@ -135,7 +147,7 @@ export function HeaderControls({
     if (!isRuleValid) return;
     const next = { ...draftRule };
     onUpdateSplitRule(next);
-    setIsRuleOpen(false);
+    setRuleOpen(false);
   }
 
   return (
@@ -192,6 +204,24 @@ export function HeaderControls({
             <FileDown className="h-3.5 w-3.5 text-[#60A5FA]" />
             <span>Generate Report</span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => onSwitchProfession(profession === 'job' ? 'business' : 'job')}
+            title="Switch profession mode"
+            aria-label={`Profession: ${profession === 'job' ? 'Job' : 'Business'}. Click to switch mode.`}
+            className="inline-flex items-center gap-2 rounded-full border border-white/[0.09] bg-[#12151E] px-3 py-1.5 text-xs font-medium text-[#CBD5E1] transition hover:border-[#3B82F6]/40 hover:text-white cursor-pointer"
+          >
+            {profession === 'job' ? (
+              <Briefcase className="h-3.5 w-3.5 text-[#60A5FA]" />
+            ) : (
+              <Building2 className="h-3.5 w-3.5 text-[#34D399]" />
+            )}
+            <span className="text-[#8A94A6]">Profession:</span>
+            <span className={profession === 'job' ? 'text-[#93C5FD]' : 'text-[#6EE7B7]'}>
+              {profession === 'job' ? 'Job' : 'Business'}
+            </span>
+          </button>
           {username ? (
             <>
               <div className="inline-flex items-center gap-2 rounded-full border border-white/[0.08] bg-[#12151E] px-3.5 py-1.5 text-xs font-medium text-[#E5E7EB]">
@@ -229,10 +259,12 @@ export function HeaderControls({
           <h1 className="text-3xl font-bold tracking-tight text-white sm:text-[34px]">
             Money Management
           </h1>
-          <p className="mt-1 text-sm text-[#8A94A6]">Helps to spend money wisely</p>
+          <p className="mt-1 text-sm text-[#8A94A6]">
+            {profession === 'business' ? 'Business workspace (Phase 1)' : 'Helps to spend money wisely'}
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
+        {profession === 'job' ? (<div className="flex flex-wrap items-center gap-3">
         {/* Editable Monthly Income Pill */}
         <div className="rounded-2xl border border-[#3B82F6]/35 bg-[#12151E] px-4 py-2.5 shadow-[0_0_24px_rgba(59,130,246,0.12)] transition-colors hover:border-[#3B82F6]/55">
           <div className="text-[10px] font-semibold tracking-[0.12em] text-[#8A94A6] uppercase">
@@ -298,7 +330,7 @@ export function HeaderControls({
             type="button"
             onClick={() => {
               setDraftRule(splitRule);
-              setIsRuleOpen((open) => !open);
+              setRuleOpen(!isRuleOpen);
             }}
             aria-expanded={isRuleOpen}
             className="flex items-center gap-2.5 rounded-full border border-white/[0.09] bg-[#12151E] px-4 py-3 text-sm font-medium text-[#E5E7EB] tabular-nums transition hover:border-white/20 hover:bg-[#171B26] cursor-pointer"
@@ -325,7 +357,7 @@ export function HeaderControls({
                 <button
                   type="button"
                   onClick={() => {
-                    setIsRuleOpen(false);
+                    setRuleOpen(false);
                     setDraftRule(splitRule);
                   }}
                   aria-label="Close split rule editor"
@@ -461,7 +493,7 @@ export function HeaderControls({
                     <button
                       type="button"
                       onClick={() => {
-                        setIsRuleOpen(false);
+                        setRuleOpen(false);
                         setDraftRule(splitRule);
                       }}
                       className="rounded-lg px-3 py-1.5 text-xs font-medium text-[#8A94A6] transition hover:bg-white/5 hover:text-white cursor-pointer"
@@ -481,7 +513,7 @@ export function HeaderControls({
             </div>
           )}
         </div>
-        </div>
+        </div>) : <div />}
       </div>
     </header>
   );

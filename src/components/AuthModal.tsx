@@ -1,6 +1,7 @@
-import { AlertCircle, CheckCircle2, Eye, EyeOff, Lock, Mail, User, X } from 'lucide-react';
+import { AlertCircle, Briefcase, Building2, CheckCircle2, Eye, EyeOff, Lock, Mail, User, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase.ts';
+import type { Profession } from '../types/business.ts';
 
 type AuthTab = 'signin' | 'register';
 
@@ -25,6 +26,7 @@ export function AuthModal({
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [profession, setProfession] = useState<Profession | null>(null);
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -63,6 +65,9 @@ export function AuthModal({
     const missing: string[] = [];
     if (tab === 'register' && !username.trim()) {
       missing.push('Name');
+    }
+    if (tab === 'register' && !profession) {
+      missing.push('Profession');
     }
     if (!email.trim()) {
       missing.push('Email-ID');
@@ -172,6 +177,11 @@ export function AuthModal({
       return;
     }
 
+    if (!profession) {
+      setErrorMsg('Please choose your profession (Job Working or Business) before continuing.');
+      return;
+    }
+
     if (password.length < 8) {
       setErrorMsg('Password must be at least 8 characters long.');
       return;
@@ -185,6 +195,7 @@ export function AuthModal({
         options: {
           data: {
             username: trimmedUsername,
+            profession,
           },
           emailRedirectTo: window.location.origin,
         },
@@ -210,11 +221,30 @@ export function AuthModal({
       }
 
       if (data.session) {
+        // Cache locally for immediate post-signup routing and offline/reload safety.
+        try {
+          window.localStorage.setItem(
+            `money_management_profession_v1:${data.session.user.id}`,
+            profession,
+          );
+        } catch {
+          // Ignore local cache failures.
+        }
         setPassword('');
         onClose();
         return;
       }
 
+      // Email-confirmation flow: keep a short-lived local hint so the first
+      // verified sign-in can still complete onboarding seamlessly on this device.
+      try {
+        window.localStorage.setItem(
+          `money_management_pending_profession_v1:${trimmedEmail}`,
+          profession,
+        );
+      } catch {
+        // Ignore local cache failures.
+      }
       setPendingVerificationEmail(trimmedEmail);
       setPassword('');
     } catch {
@@ -438,6 +468,45 @@ export function AuthModal({
                     required
                   />
                 </div>
+              </div>
+            )}
+
+            {activeTab === 'register' && (
+              <div>
+                <p className="block text-xs font-medium text-[#9CA3AF]">
+                  Profession <span className="text-[#FB7185]">*</span>
+                </p>
+                <div className="mt-1.5 grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProfession('job')}
+                    aria-pressed={profession === 'job'}
+                    className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      profession === 'job'
+                        ? 'border-[#3B82F6]/55 bg-[#142038] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]'
+                        : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    <Briefcase className="h-4 w-4" />
+                    <span>Job Working</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProfession('business')}
+                    aria-pressed={profession === 'business'}
+                    className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition cursor-pointer ${
+                      profession === 'business'
+                        ? 'border-[#3B82F6]/55 bg-[#142038] text-[#60A5FA] shadow-[inset_0_0_0_1px_rgba(59,130,246,0.25)]'
+                        : 'border-white/[0.08] bg-[#090A0F] text-[#9CA3AF] hover:border-white/20 hover:text-white'
+                    }`}
+                  >
+                    <Building2 className="h-4 w-4" />
+                    <span>Business</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#6B7280]">
+                  Choose one. You can switch later from the header.
+                </p>
               </div>
             )}
 
