@@ -1,6 +1,9 @@
 import type {
+  BusinessEmployee,
   BusinessOwnerDrawEntry,
   BusinessPurchaseEntry,
+  BusinessSalaryPayment,
+  BusinessSalarySlip,
   BusinessSaleEntry,
   BusinessWorkspaceState,
 } from '../types/business.ts';
@@ -88,6 +91,88 @@ function normalizeOwnerDraws(raw: unknown): BusinessOwnerDrawEntry[] {
   return out;
 }
 
+function normalizeEmployees(raw: unknown): BusinessEmployee[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessEmployee[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const employee_name = asString(item.employee_name).trim();
+    const join_date = asString(item.join_date).trim();
+    if (!id || !employee_name || !join_date) continue;
+    out.push({
+      id,
+      employee_name,
+      date_of_birth: asString(item.date_of_birth).trim(),
+      join_date,
+      email_ID: asString(item.email_ID).trim(),
+      phone_number: asString(item.phone_number).trim(),
+      salary: asNonNegativeNumber(item.salary),
+      createdAt: asString(item.createdAt) || new Date().toISOString(),
+      updatedAt: asString(item.updatedAt) || asString(item.createdAt) || new Date().toISOString(),
+    });
+  }
+  return out;
+}
+
+function normalizeSalaryPayments(raw: unknown): BusinessSalaryPayment[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessSalaryPayment[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const date = asString(item.date).trim();
+    if (!id || !date) continue;
+    const slipId = asString(item.slipId).trim() || undefined;
+    const employeeId = asString(item.employeeId).trim() || undefined;
+    out.push({
+      id,
+      amount: asNonNegativeNumber(item.amount),
+      date,
+      note: asString(item.note).trim() || undefined,
+      createdAt: asString(item.createdAt) || date,
+      ...(slipId ? { slipId } : {}),
+      ...(employeeId ? { employeeId } : {}),
+    });
+  }
+  return out;
+}
+
+function normalizeSalarySlips(raw: unknown): BusinessSalarySlip[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessSalarySlip[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const employeeId = asString(item.employeeId).trim();
+    const month = asString(item.month).trim();
+    const monthLabel = asString(item.monthLabel).trim();
+    const generatedAt = asString(item.generatedAt).trim();
+    if (!id || !employeeId || !month || !generatedAt) continue;
+    const snap = isRecord(item.employeeSnapshot) ? item.employeeSnapshot : {};
+    const employee_name = asString(snap.employee_name).trim();
+    if (!employee_name) continue;
+    out.push({
+      id,
+      employeeId,
+      month,
+      monthLabel: monthLabel || month,
+      amount: asNonNegativeNumber(item.amount),
+      generatedAt,
+      employeeSnapshot: {
+        employee_name,
+        date_of_birth: asString(snap.date_of_birth).trim(),
+        join_date: asString(snap.join_date).trim(),
+        email_ID: asString(snap.email_ID).trim(),
+        phone_number: asString(snap.phone_number).trim(),
+        salary: asNonNegativeNumber(snap.salary),
+      },
+      immutable: true,
+    });
+  }
+  return out;
+}
+
 function normalizeState(raw: unknown): BusinessWorkspaceState {
   const base = createDefaultBusinessWorkspaceState();
   if (!isRecord(raw)) return base;
@@ -97,18 +182,9 @@ function normalizeState(raw: unknown): BusinessWorkspaceState {
   const sales = normalizeSales(raw.sales);
   const purchases = normalizePurchases(raw.purchases);
   const ownerDraws = normalizeOwnerDraws(raw.ownerDraws);
-  const salaryPayments = Array.isArray(raw.salaryPayments)
-    ? raw.salaryPayments
-        .filter(isRecord)
-        .map((s) => ({
-          id: asString(s.id),
-          amount: asNonNegativeNumber(s.amount),
-          date: asString(s.date),
-          note: asString(s.note).trim() || undefined,
-          createdAt: asString(s.createdAt) || asString(s.date),
-        }))
-        .filter((s) => s.id && s.date)
-    : [];
+  const salaryPayments = normalizeSalaryPayments(raw.salaryPayments);
+  const employees = normalizeEmployees(raw.employees);
+  const salarySlips = normalizeSalarySlips(raw.salarySlips);
 
   return {
     version: 2,
@@ -125,6 +201,8 @@ function normalizeState(raw: unknown): BusinessWorkspaceState {
     purchases,
     ownerDraws,
     salaryPayments,
+    employees,
+    salarySlips,
     updatedAt: asString(raw.updatedAt, base.updatedAt),
   };
 }
@@ -177,24 +255,19 @@ export async function loadBusinessWorkspace(userId: string): Promise<BusinessWor
 
     const cloud = normalizeState(data.user.user_metadata?.business_workspace);
     // Prefer cloud when it has any business data; otherwise prefer local if local has data.
-    const cloudHasData =
-      cloud.sales.length > 0 ||
-      cloud.purchases.length > 0 ||
-      cloud.ownerDraws.length > 0 ||
-      cloud.salaryPayments.length > 0 ||
-      cloud.profile.openingCashBalance > 0 ||
-      !!cloud.profile.businessName ||
-      !!cloud.profile.industry ||
-      !!cloud.profile.notes;
-    const localHasData =
-      local.sales.length > 0 ||
-      local.purchases.length > 0 ||
-      local.ownerDraws.length > 0 ||
-      local.salaryPayments.length > 0 ||
-      local.profile.openingCashBalance > 0 ||
-      !!local.profile.businessName ||
-      !!local.profile.industry ||
-      !!local.profile.notes;
+    const hasData = (s: BusinessWorkspaceState) =>
+      s.sales.length > 0 ||
+      s.purchases.length > 0 ||
+      s.ownerDraws.length > 0 ||
+      s.salaryPayments.length > 0 ||
+      s.employees.length > 0 ||
+      s.salarySlips.length > 0 ||
+      s.profile.openingCashBalance > 0 ||
+      !!s.profile.businessName ||
+      !!s.profile.industry ||
+      !!s.profile.notes;
+    const cloudHasData = hasData(cloud);
+    const localHasData = hasData(local);
 
     const resolved = cloudHasData ? cloud : localHasData ? local : cloud;
     saveLocalBusinessWorkspace(userId, resolved);

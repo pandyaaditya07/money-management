@@ -51,6 +51,57 @@ export interface BusinessOwnerDrawEntry {
   createdAt: string;
 }
 
+export interface BusinessEmployee {
+  id: string;
+  employee_name: string;
+  /** Date of birth (YYYY-MM-DD). */
+  date_of_birth: string;
+  /** Join date (YYYY-MM-DD). */
+  join_date: string;
+  email_ID: string;
+  phone_number: string;
+  /** Monthly salary amount (₹). */
+  salary: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BusinessSalaryPayment {
+  id: string;
+  amount: number;
+  /** ISO date-time of deduction/generation. */
+  date: string;
+  note?: string;
+  createdAt: string;
+  /** Links to an immutable salary slip when generated via Payroll. */
+  slipId?: string;
+  employeeId?: string;
+}
+
+export interface BusinessSalarySlip {
+  id: string;
+  employeeId: string;
+  /** Month key for the slip (YYYY-MM). Enforced unique per employee. */
+  month: string;
+  /** Human label like "December 2026" (for display/PDF). */
+  monthLabel: string;
+  /** Salary amount deducted at generation time (snapshot). */
+  amount: number;
+  /** ISO date-time when slip was generated (deduction moment). */
+  generatedAt: string;
+  /** Immutable snapshot for PDF/rendering even if employee record is later edited. */
+  employeeSnapshot: {
+    employee_name: string;
+    date_of_birth: string;
+    join_date: string;
+    email_ID: string;
+    phone_number: string;
+    salary: number;
+  };
+  /** Explicit immutability marker. */
+  immutable: true;
+}
+
 export interface BusinessWorkspaceState {
   /** Schema version for safe future migrations. */
   version: 2;
@@ -58,8 +109,12 @@ export interface BusinessWorkspaceState {
   sales: BusinessSaleEntry[];
   purchases: BusinessPurchaseEntry[];
   ownerDraws: BusinessOwnerDrawEntry[];
-  /** Phase 3 will populate salary payments; kept explicit for formula clarity. */
-  salaryPayments: Array<{ id: string; amount: number; date: string; note?: string; createdAt: string }>;
+  /** Salary payment ledger (deducts from cash/net profit). Slips add entries here. */
+  salaryPayments: BusinessSalaryPayment[];
+  /** Phase 3: employees master records. */
+  employees: BusinessEmployee[];
+  /** Phase 3: immutable monthly salary slips (max 1 per employee per month). */
+  salarySlips: BusinessSalarySlip[];
   updatedAt: string;
 }
 
@@ -78,6 +133,8 @@ export function createDefaultBusinessWorkspaceState(): BusinessWorkspaceState {
     purchases: [],
     ownerDraws: [],
     salaryPayments: [],
+    employees: [],
+    salarySlips: [],
     updatedAt: new Date().toISOString(),
   };
 }

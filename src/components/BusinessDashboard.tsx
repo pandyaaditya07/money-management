@@ -1,11 +1,19 @@
-import { BriefcaseBusiness, IndianRupee, Plus, ReceiptIndianRupee, ShoppingCart, Wallet } from 'lucide-react';
+import { BriefcaseBusiness, Download, FileText, IndianRupee, Lock, Plus, ReceiptIndianRupee, ShoppingCart, UserRound, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { BusinessWorkspaceState } from '../types/business.ts';
+import type { BusinessEmployee, BusinessWorkspaceState } from '../types/business.ts';
 import { calculateBusinessMetrics, getBusinessProductNames } from '../utils/businessEngine.ts';
 import { formatINR, parseAmountInput } from '../utils/budgetEngine.ts';
 import { combineDateAndTimeToIso, getLocalDateKey, getLocalTime24, getMonthYearKey } from '../utils/dateUtils.ts';
+import {
+  calculateTenureLabel,
+  downloadSalarySlipPdf,
+  generateMonthlySalarySlip,
+  getEmployeeSalarySlips,
+  getSalarySlipForMonth,
+  monthKeyFromDate,
+} from '../utils/businessSalary.ts';
 
-type BusinessTab = 'sales' | 'purchases';
+type BusinessTab = 'sales' | 'purchases' | 'payroll';
 
 interface Props {
   username: string | null;
@@ -59,6 +67,20 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
   const [drawNote, setDrawNote] = useState('');
   const [drawError, setDrawError] = useState<string | null>(null);
 
+  // Employee / payroll form
+  const [empName, setEmpName] = useState('');
+  const [empDob, setEmpDob] = useState('');
+  const [empJoinDate, setEmpJoinDate] = useState(getLocalDateKey());
+  const [empEmail, setEmpEmail] = useState('');
+  const [empPhone, setEmpPhone] = useState('');
+  const [empSalary, setEmpSalary] = useState('');
+  const [empError, setEmpError] = useState<string | null>(null);
+  const [empNotice, setEmpNotice] = useState<string | null>(null);
+  const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [slipMonthByEmployee, setSlipMonthByEmployee] = useState<Record<string, string>>({});
+  const [slipNotice, setSlipNotice] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
+  const [today] = useState(() => new Date());
+
   const productNames = useMemo(() => getBusinessProductNames(workspace), [workspace]);
   const year = month.slice(0, 4);
 
@@ -96,7 +118,13 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     purDesc.trim() !== '' ||
     purCost.trim() !== '' ||
     purNotes.trim() !== '' ||
-    (isOwnerDrawOpen && (drawAmount.trim() !== '' || drawNote.trim() !== ''));
+    (isOwnerDrawOpen && (drawAmount.trim() !== '' || drawNote.trim() !== '')) ||
+    empName.trim() !== '' ||
+    empDob.trim() !== '' ||
+    empEmail.trim() !== '' ||
+    empPhone.trim() !== '' ||
+    empSalary.trim() !== '' ||
+    (editingEmployeeId !== null && (empJoinDate.trim() !== '' || empName.trim() !== ''));
 
   useEffect(() => {
     onDirtyChange?.(isDirty);
@@ -104,6 +132,137 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
 
   function push(next: BusinessWorkspaceState) {
     onChange({ ...next, updatedAt: new Date().toISOString() });
+  }
+
+  function resetEmployeeForm() {
+    setEmpName('');
+    setEmpDob('');
+    setEmpJoinDate(getLocalDateKey());
+    setEmpEmail('');
+    setEmpPhone('');
+    setEmpSalary('');
+    setEmpError(null);
+    setEditingEmployeeId(null);
+  }
+
+  function beginEditEmployee(emp: BusinessEmployee) {
+    setEditingEmployeeId(emp.id);
+    setEmpName(emp.employee_name);
+    setEmpDob(emp.date_of_birth);
+    setEmpJoinDate(emp.join_date);
+    setEmpEmail(emp.email_ID);
+    setEmpPhone(emp.phone_number);
+    setEmpSalary(String(emp.salary ?? ''));
+    setEmpError(null);
+    setEmpNotice(null);
+    setTab('payroll');
+  }
+
+  function submitEmployee(e: FormEvent) {
+    e.preventDefault();
+    setEmpError(null);
+    setEmpNotice(null);
+    const employee_name = empName.trim();
+    const date_of_birth = empDob.trim();
+    const join_date = empJoinDate.trim();
+    const email_ID = empEmail.trim();
+    const phone_number = empPhone.trim();
+    const salary = parseAmountInput(empSalary);
+
+    if (!employee_name) { setEmpError('Employee name is required.'); return; }
+    if (!date_of_birth) { setEmpError('Date of birth is required.'); return; }
+    if (!join_date) { setEmpError('Join date is required.'); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(join_date)) { setEmpError('Join date must be in YYYY-MM-DD format.'); return; }
+    if (!email_ID) { setEmpError('Email ID is required.'); return; }
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email_ID)) { setEmpError('Enter a valid email ID.'); return; }
+    if (!phone_number) { setEmpError('Phone number is required.'); return; }
+    if (Number.isNaN(salary) || salary < 0) { setEmpError('Enter a valid salary amount.'); return; }
+
+    if (editingEmployeeId) {
+      const exists = workspace.employees.some((x) => x.id === editingEmployeeId);
+      if (!exists) { setEmpError('Employee not found.'); return; }
+      const nextEmployees = workspace.employees.map((x) => x.id === editingEmployeeId ? {
+        ...x,
+        employee_name,
+        date_of_birth,
+        join_date,
+        email_ID,
+        phone_number,
+        salary,
+        updatedAt: new Date().toISOString(),
+      } : x);
+      push({ ...workspace, employees: nextEmployees });
+      setEmpNotice('Employee details updated. Existing salary slips remain immutable.');
+      resetEmployeeForm();
+      return;
+    }
+
+    const entry: BusinessEmployee = {
+      id: uid(),
+      employee_name,
+      date_of_birth,
+      join_date,
+      email_ID,
+      phone_number,
+      salary,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    push({ ...workspace, employees: [entry, ...workspace.employees] });
+    setEmpNotice('Employee added.');
+    resetEmployeeForm();
+  }
+
+  function deleteEmployee(id: string) {
+    const hasSlips = workspace.salarySlips.some((s) => s.employeeId === id);
+    const msg = hasSlips
+      ? 'Delete this employee? Their immutable salary slips and salary deduction records will remain for accounting/history.'
+      : 'Delete this employee?';
+    if (!window.confirm(msg)) return;
+    push({ ...workspace, employees: workspace.employees.filter((e) => e.id !== id) });
+    if (editingEmployeeId === id) resetEmployeeForm();
+  }
+
+  function getSelectedSlipMonth(employeeId: string): string {
+    return slipMonthByEmployee[employeeId] || monthKeyFromDate(new Date());
+  }
+
+  function setSelectedSlipMonth(employeeId: string, value: string) {
+    setSlipMonthByEmployee((prev) => ({ ...prev, [employeeId]: value }));
+  }
+
+  function handleGenerateSlip(employee: BusinessEmployee) {
+    setSlipNotice(null);
+    const monthKey = getSelectedSlipMonth(employee.id);
+    if (!/^\d{4}-\d{2}$/.test(monthKey)) {
+      setSlipNotice({ kind: 'error', message: 'Select a valid month for salary slip generation.' });
+      return;
+    }
+    const result = generateMonthlySalarySlip(workspace, employee, monthKey, new Date());
+    if (!result.created) {
+      setSlipNotice({
+        kind: 'error',
+        message: `A salary slip for ${employee.employee_name} (${result.slip.monthLabel}) already exists. Slips are immutable; you can view or re-download it.`,
+      });
+      return;
+    }
+    // Persist state with appended immutable slip + salary payment ledger entry (immediate deduction).
+    onChange({ ...result.state, updatedAt: new Date().toISOString() });
+    // Best-effort immediate download of the newly generated slip.
+    downloadSalarySlipPdf(result.slip, workspace.profile.businessName);
+    setSlipNotice({
+      kind: 'success',
+      message: `Salary slip generated for ${employee.employee_name} (${result.slip.monthLabel}). ${formatINR(result.slip.amount)} was deducted from business cash and net profit immediately.`,
+    });
+  }
+
+  function handleDownloadSlip(slipId: string) {
+    const slip = workspace.salarySlips.find((s) => s.id === slipId);
+    if (!slip) {
+      setSlipNotice({ kind: 'error', message: 'Salary slip not found.' });
+      return;
+    }
+    downloadSalarySlipPdf(slip, workspace.profile.businessName);
   }
 
   function submitSale(e: FormEvent) {
@@ -231,7 +390,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
             icon={<ShoppingCart className="h-4 w-4" />} />
         </div>
         <p className="mt-3 text-[11px] leading-relaxed text-[#6B7280]">
-          No double-counting: sale revenue adds to cash/net profit; item cost price is only used to show margin. Raw material/import purchases reduce cash/net profit. Owner draws reduce cash only.
+          No double-counting: sale revenue adds to cash/net profit; item cost price is only used to show margin. Raw material/import purchases reduce cash/net profit. Owner draws reduce cash only. Salaries reduce cash/net profit when a monthly salary slip is generated.
         </p>
       </section>
 
@@ -240,8 +399,11 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
           <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#090A0F] p-1">
             <button type="button" onClick={() => setTab('sales')} className={`rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer ${tab === 'sales' ? 'bg-[#153226] text-[#34D399]' : 'text-[#9CA3AF] hover:text-white'}`}>Income / Sales</button>
             <button type="button" onClick={() => setTab('purchases')} className={`rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer ${tab === 'purchases' ? 'bg-[#351722] text-[#FB7185]' : 'text-[#9CA3AF] hover:text-white'}`}>Raw Material / Imports</button>
+            <button type="button" onClick={() => setTab('payroll')} className={`rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer ${tab === 'payroll' ? 'bg-[#172554] text-[#93C5FD]' : 'text-[#9CA3AF] hover:text-white'}`}>Employees & Payroll</button>
           </div>
-          <p className="text-xs text-[#8A94A6]">{tab === 'sales' ? 'Sales add revenue to cash & net profit.' : 'Purchases immediately reduce cash & net profit.'}</p>
+          <p className="text-xs text-[#8A94A6]">
+            {tab === 'sales' ? 'Sales add revenue to cash & net profit.' : tab === 'purchases' ? 'Purchases immediately reduce cash & net profit.' : 'Generate immutable monthly salary slips (max 1/employee/month).'}
+          </p>
         </div>
 
         {tab === 'sales' ? (
@@ -289,7 +451,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
               </div>
             </div>
           </div>
-        ) : (
+        ) : tab === 'purchases' ? (
           <div className="mt-5 grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)]">
             <form onSubmit={submitPurchase} className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#090A0F] p-4">
               <h3 className="text-sm font-semibold text-white">Add Raw Material / Import</h3>
@@ -319,6 +481,147 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                     <p className="mt-2 text-[11px] text-[#6B7280]">Reduces business cash and net profit immediately.</p>
                   </div>
                 ))}
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="mt-5 grid gap-6 xl:grid-cols-[390px_minmax(0,1fr)]">
+            <form onSubmit={submitEmployee} className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#090A0F] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">{editingEmployeeId ? 'Edit Employee' : 'Add Employee'}</h3>
+                {editingEmployeeId && (
+                  <button type="button" onClick={resetEmployeeForm} className="text-[11px] text-[#93C5FD] hover:text-white cursor-pointer">Cancel edit</button>
+                )}
+              </div>
+              <Field label="Employee name *"><input value={empName} onChange={(e) => setEmpName(e.target.value)} className={inputCls} placeholder="e.g. Rahul Sharma" /></Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Date of birth *"><input type="date" value={empDob} onChange={(e) => setEmpDob(e.target.value)} className={inputCls} /></Field>
+                <Field label="Join date (YYYY-MM-DD) *"><input type="date" value={empJoinDate} onChange={(e) => setEmpJoinDate(e.target.value)} className={inputCls} /></Field>
+              </div>
+              <Field label="Email ID *"><input type="email" value={empEmail} onChange={(e) => setEmpEmail(e.target.value)} className={inputCls} placeholder="name@company.com" /></Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field label="Phone number *"><input value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} className={inputCls} placeholder="+91 98765 43210" /></Field>
+                <Field label="Salary (₹) *"><input value={empSalary} onChange={(e) => setEmpSalary(e.target.value)} className={inputCls} placeholder="50000" inputMode="decimal" /></Field>
+              </div>
+              <div className="rounded-xl border border-[#3B82F6]/15 bg-[#0F1726] px-3 py-2 text-[11px] leading-relaxed text-[#9CA3AF]">
+                <span className="font-medium text-[#BFDBFE]">Tenure (derived from join date): </span>
+                <span className="text-white">{empJoinDate ? calculateTenureLabel(empJoinDate, today) : '—'}</span>
+                <span className="text-[#6B7280]"> (auto-calculated, not manually stored)</span>
+              </div>
+              {empError && <p className="text-xs text-[#FB7185]">{empError}</p>}
+              {empNotice && <p className="text-xs text-[#34D399]">{empNotice}</p>}
+              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#2563EB] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#1D4ED8] cursor-pointer">
+                <Plus className="h-4 w-4" />{editingEmployeeId ? 'Save Employee Changes' : 'Add Employee'}
+              </button>
+              <p className="text-[11px] leading-relaxed text-[#6B7280]">Employee edits do not alter previously generated salary slips (slips are immutable snapshots).</p>
+            </form>
+
+            <div className="min-w-0 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Employees & Monthly Payroll <span className="text-[#8A94A6]">({workspace.employees.length})</span></h3>
+                  <p className="mt-1 text-[11px] text-[#8A94A6]">Max 1 salary slip per employee per month. Generating a slip immediately deducts salary from cash and net profit.</p>
+                </div>
+              </div>
+
+              {slipNotice && (
+                <div className={`rounded-xl border px-3 py-2 text-xs ${slipNotice.kind === 'success' ? 'border-[#10B981]/25 bg-[#0D201A] text-[#A7F3D0]' : 'border-[#F59E0B]/25 bg-[#211A0D] text-[#FCD34D]'}`}>
+                  {slipNotice.message}
+                </div>
+              )}
+
+              {workspace.employees.length === 0 ? (
+                <EmptyRow text="No employees added yet. Add an employee to generate monthly salary slips." />
+              ) : (
+                <div className="space-y-3">
+                  {workspace.employees.map((emp) => {
+                    const slipMonth = getSelectedSlipMonth(emp.id);
+                    const existingSlip = getSalarySlipForMonth(workspace, emp.id, slipMonth);
+                    const slips = getEmployeeSalarySlips(workspace, emp.id);
+                    const tenure = calculateTenureLabel(emp.join_date, today);
+                    return (
+                      <div key={emp.id} className="rounded-2xl border border-white/[0.08] bg-[#0D1018] p-4">
+                        <div className="flex flex-wrap items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <div className="flex h-8 w-8 items-center justify-center rounded-full bg-[#172554] text-[#93C5FD]"><UserRound className="h-4 w-4" /></div>
+                              <div>
+                                <p className="text-sm font-semibold text-white">{emp.employee_name}</p>
+                                <p className="text-[11px] text-[#8A94A6]">{emp.email_ID} • {emp.phone_number}</p>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right">
+                            <p className="text-sm font-semibold text-[#E5E7EB]">{formatINR(emp.salary)}</p>
+                            <p className="text-[11px] text-[#8A94A6]">Monthly salary</p>
+                          </div>
+                        </div>
+
+                        <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4 text-[11px]">
+                          <div className="rounded-lg border border-white/[0.06] bg-[#090A0F] px-2.5 py-2"><span className="block text-[#6B7280]">DOB</span><span className="text-[#D1D5DB]">{emp.date_of_birth || '—'}</span></div>
+                          <div className="rounded-lg border border-white/[0.06] bg-[#090A0F] px-2.5 py-2"><span className="block text-[#6B7280]">Join Date</span><span className="text-[#D1D5DB]">{emp.join_date || '—'}</span></div>
+                          <div className="rounded-lg border border-[#3B82F6]/15 bg-[#0C1424] px-2.5 py-2"><span className="block text-[#7DA7E3]">Years of Tenure (derived)</span><span className="font-medium text-white">{tenure}</span></div>
+                          <div className="rounded-lg border border-white/[0.06] bg-[#090A0F] px-2.5 py-2"><span className="block text-[#6B7280]">Employee ID</span><span className="text-[#D1D5DB] truncate block" title={emp.id}>{emp.id.slice(0, 8)}…</span></div>
+                        </div>
+
+                        <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-white/[0.06] pt-3">
+                          <label className="block">
+                            <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8A94A6]">Salary Slip Month</span>
+                            <input type="month" value={slipMonth} onChange={(e) => setSelectedSlipMonth(emp.id, e.target.value || monthKeyFromDate())} className="rounded-lg border border-white/[0.1] bg-[#12151E] px-2.5 py-2 text-xs text-white outline-none focus:border-[#3B82F6]/60" />
+                          </label>
+                          {existingSlip ? (
+                            <>
+                              <div className="inline-flex items-center gap-2 rounded-lg border border-[#10B981]/20 bg-[#0D201A] px-3 py-2 text-xs text-[#A7F3D0]">
+                                <Lock className="h-3.5 w-3.5" />
+                                <span>Slip exists for {existingSlip.monthLabel} (immutable)</span>
+                              </div>
+                              <button type="button" onClick={() => handleDownloadSlip(existingSlip.id)} className="inline-flex items-center gap-2 rounded-lg border border-white/[0.12] bg-[#151922] px-3 py-2 text-xs font-semibold text-white hover:bg-[#1B2130] cursor-pointer">
+                                <Download className="h-3.5 w-3.5" /> View / Re-download PDF
+                              </button>
+                            </>
+                          ) : (
+                            <button type="button" onClick={() => handleGenerateSlip(emp)} className="inline-flex items-center gap-2 rounded-lg bg-[#059669] px-3 py-2 text-xs font-semibold text-white hover:bg-[#047857] cursor-pointer">
+                              <FileText className="h-3.5 w-3.5" /> Generate Slip & Deduct Salary
+                            </button>
+                          )}
+                          <div className="ml-auto flex items-center gap-2">
+                            <button type="button" onClick={() => beginEditEmployee(emp)} className="rounded-lg border border-white/[0.1] bg-transparent px-3 py-2 text-xs font-medium text-[#CBD5E1] hover:bg-white/5 cursor-pointer">Edit</button>
+                            <button type="button" onClick={() => deleteEmployee(emp.id)} className="rounded-lg border border-[#F43F5E]/20 bg-transparent px-3 py-2 text-xs font-medium text-[#FDA4AF] hover:bg-[#2A1218] cursor-pointer">Delete</button>
+                          </div>
+                        </div>
+
+                        <div className="mt-3">
+                          <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8A94A6]">Salary Slips (immutable history)</p>
+                          {slips.length === 0 ? (
+                            <p className="mt-1 text-[11px] text-[#6B7280]">No salary slips generated yet.</p>
+                          ) : (
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              {slips.map((slip) => (
+                                <button key={slip.id} type="button" onClick={() => handleDownloadSlip(slip.id)}
+                                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#10B981]/20 bg-[#0C1A16] px-2.5 py-1.5 text-[11px] text-[#A7F3D0] hover:bg-[#10231D] cursor-pointer"
+                                  title={`Generated ${new Date(slip.generatedAt).toLocaleString('en-IN')}`}>
+                                  <Lock className="h-3 w-3" />
+                                  <span>{slip.monthLabel}</span>
+                                  <span className="text-[#6EE7B7]">• {formatINR(slip.amount)}</span>
+                                  <Download className="h-3 w-3 opacity-80" />
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-white/[0.07] bg-[#090A0F] p-3 text-[11px] leading-relaxed text-[#8A94A6]">
+                <p className="font-medium text-[#CBD5E1]">Payroll rules enforced</p>
+                <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  <li>Maximum 1 salary slip per employee per month.</li>
+                  <li>Once generated, a slip is immutable (no edit/overwrite). Existing slips can always be re-downloaded.</li>
+                  <li>Generating a slip immediately deducts that salary amount from business cash and YTD/monthly net profit (via the Salaries Paid ledger).</li>
+                </ul>
               </div>
             </div>
           </div>
