@@ -44,10 +44,14 @@ interface SeriesConfig {
 }
 
 const SERIES_CONFIGS: readonly SeriesConfig[] = [
-  { key: 'income', label: 'Income', description: 'Sales revenue', color: '#34D399', strokeWidth: 2.25 },
-  { key: 'spending', label: 'Spending', description: 'Raw Materials + Salaries Paid', color: '#FB7185', strokeWidth: 2.25 },
+  { key: 'income', label: 'Income', description: 'Sales revenue', color: '#34D399', strokeWidth: 2 },
+  { key: 'spending', label: 'Spending', description: 'Raw Materials + Salaries Paid', color: '#FB7185', strokeWidth: 2 },
   { key: 'netProfit', label: 'Net Profit', description: 'Income − Spending', color: '#38BDF8', strokeWidth: 2.75 },
 ];
+
+/** Matches Recharts' default Job-mode (`AnalyticsView.tsx`) sweep duration & easing. */
+const CHART_ANIMATION_DURATION_MS = 1500;
+const CHART_ANIMATION_EASING = 'ease' as const;
 
 const SINGLE_SERIES_LABELS: Record<SeriesKey, string> = {
   income: 'Income only',
@@ -223,56 +227,104 @@ export function BusinessAnalyticsView({
     toggleOverlaySeries(key);
   }
 
-  function renderAreaChart(cfg: SeriesConfig, visible: Record<SeriesKey, boolean>, height: number, showHeader = false) {
+  function renderAreaChart(
+    cfg: SeriesConfig,
+    visible: Record<SeriesKey, boolean>,
+    height: number,
+    tooltipMode: 'multi' | 'single',
+    chartScopeKey: string,
+  ) {
     const shown = SERIES_CONFIGS.filter((item) => visible[item.key]);
-    const gradientPrefix = showHeader ? 'businessOverlay' : 'businessSingle';
+    const gradientPrefix = `business-${chartScopeKey}`;
+
     return (
-      <div style={{ height }} className="w-full">
+      <div style={{ height }} className="w-full transition-[height] duration-300 ease-out">
         <ResponsiveContainer width="100%" height="100%">
-          <AreaChart data={seriesData} margin={{ top: 10, right: 14, left: 4, bottom: 4 }}>
+          <AreaChart
+            key={`${chartScopeKey}-${year}`}
+            data={seriesData}
+            margin={{ top: 12, right: 16, left: 4, bottom: 8 }}
+          >
             <defs>
-              {shown.map((item) => (
-                <linearGradient key={item.key} id={`${gradientPrefix}-${item.key}`} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stopColor={item.color} stopOpacity={0.3} />
-                  <stop offset="100%" stopColor={item.color} stopOpacity={0.02} />
-                </linearGradient>
-              ))}
+              {SERIES_CONFIGS.map((item) => {
+                const topOpacity =
+                  tooltipMode === 'multi'
+                    ? item.key === 'netProfit'
+                      ? 0.26
+                      : 0.1
+                    : 0.26;
+                return (
+                  <linearGradient key={item.key} id={`${gradientPrefix}-${item.key}`} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor={item.color} stopOpacity={topOpacity} />
+                    <stop offset="95%" stopColor={item.color} stopOpacity={0} />
+                  </linearGradient>
+                );
+              })}
             </defs>
-            <CartesianGrid stroke="rgba(255,255,255,0.06)" />
-            <XAxis dataKey="label" stroke="#6B7280" tick={{ fill: '#9CA3AF', fontSize: 11 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.12)' }} />
+            <CartesianGrid stroke="rgba(255,255,255,0.06)" strokeDasharray="3 3" />
+            <XAxis
+              dataKey="label"
+              stroke="#6B7280"
+              tick={{ fill: '#8A94A6', fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: 'rgba(255,255,255,0.08)' }}
+              minTickGap={20}
+            />
             <YAxis
               stroke="#6B7280"
               tickFormatter={formatCompactINR}
-              tick={{ fill: '#9CA3AF', fontSize: 11 }}
+              tick={{ fill: '#8A94A6', fontSize: 11 }}
               tickLine={false}
-              axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
+              axisLine={false}
               width={66}
             />
             <Tooltip
               content={
-                showHeader
+                tooltipMode === 'multi'
                   ? <BusinessChartTooltip visibleSeries={visible} />
                   : <SingleSeriesTooltip seriesKey={cfg.key} />
               }
+              cursor={{ stroke: 'rgba(255,255,255,0.18)', strokeWidth: 1 }}
             />
-            <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+            <ReferenceLine y={0} stroke="rgba(255,255,255,0.18)" />
             {selectedMonthShort && (
-              <ReferenceLine x={selectedMonthShort} stroke="#FBBF24" strokeDasharray="4 4" strokeOpacity={0.65} />
-            )}
-            {shown.map((item) => (
-              <Area
-                key={item.key}
-                type="monotone"
-                dataKey={item.key}
-                name={item.label}
-                stroke={item.color}
-                strokeWidth={item.strokeWidth}
-                fill={`url(#${gradientPrefix}-${item.key})`}
-                dot={{ r: 3, fill: item.color, stroke: '#12151E', strokeWidth: 1 }}
-                activeDot={{ r: 5, fill: item.color, stroke: '#12151E', strokeWidth: 2 }}
-                isAnimationActive={false}
+              <ReferenceLine
+                x={selectedMonthShort}
+                stroke="#FBBF24"
+                strokeDasharray="4 4"
+                strokeOpacity={0.65}
               />
-            ))}
+            )}
+            {shown.map((item) => {
+              const isPrimary = item.key === 'netProfit' || tooltipMode === 'single';
+              return (
+                <Area
+                  key={item.key}
+                  type="monotone"
+                  dataKey={item.key}
+                  name={item.label}
+                  stroke={item.color}
+                  strokeWidth={item.strokeWidth}
+                  fill={`url(#${gradientPrefix}-${item.key})`}
+                  dot={{
+                    r: isPrimary ? 3.5 : 3,
+                    fill: item.color,
+                    stroke: '#090A0F',
+                    strokeWidth: 1.5,
+                  }}
+                  activeDot={{
+                    r: isPrimary ? 5.5 : 5,
+                    fill: item.color,
+                    stroke: '#FFFFFF',
+                    strokeWidth: 2,
+                  }}
+                  isAnimationActive
+                  animationBegin={0}
+                  animationDuration={CHART_ANIMATION_DURATION_MS}
+                  animationEasing={CHART_ANIMATION_EASING}
+                />
+              );
+            })}
           </AreaChart>
         </ResponsiveContainer>
       </div>
@@ -485,7 +537,7 @@ export function BusinessAnalyticsView({
                 <div
                   role="menu"
                   aria-label="Select chart display mode"
-                  className="absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-white/10 bg-[#12151E] p-2 shadow-[0_24px_60px_rgba(0,0,0,0.7)]"
+                  className="chart-mode-enter absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-white/10 bg-[#12151E] p-2 shadow-[0_24px_60px_rgba(0,0,0,0.7)]"
                 >
                   <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8A94A6]">
                     Overlay multiple series
@@ -546,9 +598,15 @@ export function BusinessAnalyticsView({
         </div>
 
         {chartMode === 'parallel' ? (
-          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+          <div
+            key="mode-parallel"
+            className="chart-mode-enter mt-5 grid min-h-[360px] gap-4 md:grid-cols-2 xl:grid-cols-3"
+          >
             {SERIES_CONFIGS.map((cfg) => (
-              <div key={cfg.key} className="rounded-2xl border border-white/[0.07] bg-[#0B0D14] p-4">
+              <div
+                key={cfg.key}
+                className="rounded-2xl border border-white/[0.07] bg-[#0B0D14] p-4 transition-colors duration-200 hover:border-white/15"
+              >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
@@ -560,18 +618,29 @@ export function BusinessAnalyticsView({
                   <p className="text-xs font-bold tabular-nums text-white">{formatTooltipINR(yearTotals[cfg.key])}</p>
                 </div>
                 <div className="mt-3">
-                  {renderAreaChart(cfg, { income: cfg.key === 'income', spending: cfg.key === 'spending', netProfit: cfg.key === 'netProfit' }, 210)}
+                  {renderAreaChart(
+                    cfg,
+                    {
+                      income: cfg.key === 'income',
+                      spending: cfg.key === 'spending',
+                      netProfit: cfg.key === 'netProfit',
+                    },
+                    220,
+                    'single',
+                    `parallel-${cfg.key}`,
+                  )}
                 </div>
               </div>
             ))}
           </div>
         ) : (
-          <div className="mt-5">
+          <div key={`mode-${chartMode}-${chartMode === 'single' ? singleSeries : 'all'}`} className="chart-mode-enter mt-5 min-h-[360px]">
             {renderAreaChart(
               SERIES_CONFIGS.find((c) => c.key === singleSeries) ?? SERIES_CONFIGS[0],
               activeSeries,
-              320,
-              chartMode === 'overlay',
+              360,
+              chartMode === 'overlay' ? 'multi' : 'single',
+              chartMode === 'overlay' ? 'overlay' : `single-${singleSeries}`,
             )}
           </div>
         )}
