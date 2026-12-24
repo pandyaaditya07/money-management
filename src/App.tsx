@@ -6,7 +6,9 @@ import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { AvailableBalanceCard } from './components/AvailableBalanceCard.tsx';
 import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
+import { BusinessAnalyticsView } from './components/BusinessAnalyticsView.tsx';
 import { BusinessDashboard } from './components/BusinessDashboard.tsx';
+import { BusinessReportModal } from './components/BusinessReportModal.tsx';
 import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx';
 import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
 import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
@@ -802,7 +804,7 @@ export function App() {
           onSplitRuleEditorOpenChange={setIsSplitRuleEditorOpen}
           onSwitchProfession={handleSwitchProfession}
           onOpenAuth={() => setIsAuthModalOpen(true)}
-          onOpenReport={() => { if (profession === 'business') { showWarningNotice('Reports are available in Job mode in v2.0 Phase 1.'); return; } setIsReportModalOpen(true); }}
+          onOpenReport={() => setIsReportModalOpen(true)}
           onSignOut={() => void handleSignOut()}
         />
 
@@ -834,6 +836,11 @@ export function App() {
                 <span>Loading business workspace...</span>
               </div>
             </div>
+          ) : activeTab === 'analytics' ? (
+            <BusinessAnalyticsView
+              workspace={businessWorkspace}
+              onBlockedFutureDate={showFutureDateNotice}
+            />
           ) : (
             <BusinessDashboard
               username={displayUsername}
@@ -918,7 +925,15 @@ export function App() {
         <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />
       )}
 
-      {isReportModalOpen && (
+      {isReportModalOpen && profession === 'business' ? (
+        <BusinessReportModal
+          isOpen={isReportModalOpen}
+          workspace={businessWorkspace}
+          userName={displayUsername}
+          onClose={() => setIsReportModalOpen(false)}
+          onEmptyPeriod={showWarningNotice}
+        />
+      ) : isReportModalOpen ? (
         <ReportModal
           isOpen={isReportModalOpen}
           selectedMonth={selectedMonth}
@@ -927,7 +942,7 @@ export function App() {
           onClose={() => setIsReportModalOpen(false)}
           onEmptyMonth={showWarningNotice}
         />
-      )}
+      ) : null}
 
       {rolloverPromptMonth && rolloverPrevious && (
         <MonthRolloverModal
