@@ -263,9 +263,9 @@ export function HeaderControls({
           <h1 className="text-3xl font-bold tracking-tight text-white sm:text-[34px]">
             Money Management
           </h1>
-          <p className="mt-1 text-sm text-[#8A94A6]">
-            {profession === 'business' ? 'Business workspace (Phase 1)' : 'Helps to spend money wisely'}
-          </p>
+          {profession === 'job' && (
+            <p className="mt-1 text-sm text-[#8A94A6]">Helps to spend money wisely</p>
+          )}
         </div>
 
         {profession === 'job' ? (<div className="flex flex-wrap items-center gap-3">

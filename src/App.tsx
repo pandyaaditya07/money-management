@@ -8,12 +8,13 @@ import { AvailableBalanceCard } from './components/AvailableBalanceCard.tsx';
 import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
 import { BusinessAnalyticsView } from './components/BusinessAnalyticsView.tsx';
 import { BusinessDashboard } from './components/BusinessDashboard.tsx';
+import { BusinessProfileModal } from './components/BusinessProfileModal.tsx';
 import { BusinessReportModal } from './components/BusinessReportModal.tsx';
 import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx';
 import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
 import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
 import { MonthRolloverModal } from './components/MonthRolloverModal.tsx';
-import { ProfessionOnboardingModal } from './components/ProfessionOnboardingModal.tsx';
+import { ProfessionOnboardingModal, type BusinessOnboardingDetails } from './components/ProfessionOnboardingModal.tsx';
 import { ReportModal } from './components/ReportModal.tsx';
 import { OverspendAlertBanner } from './components/OverspendAlertBanner.tsx';
 import { PositiveSavingsBanner } from './components/PositiveSavingsBanner.tsx';
@@ -36,7 +37,7 @@ import {
   type SplitRule,
   type Transaction,
 } from './types/budget.ts';
-import { createDefaultBusinessWorkspaceState, type BusinessWorkspaceState, type Profession } from './types/business.ts';
+import { createDefaultBusinessWorkspaceState, type BusinessProfile, type BusinessWorkspaceState, type Profession } from './types/business.ts';
 import {
   clearPendingProfession,
   persistUserProfession,
@@ -44,7 +45,12 @@ import {
   readPendingProfession,
   resolveUserProfession,
 } from './utils/profession.ts';
-import { loadBusinessWorkspace, persistBusinessWorkspace } from './utils/businessStore.ts';
+import {
+  clearPendingBusinessProfile,
+  loadBusinessWorkspace,
+  persistBusinessWorkspace,
+  readPendingBusinessProfile,
+} from './utils/businessStore.ts';
 import {
   calculateAllBucketSummaries,
   calculateAvailableBalance,
@@ -98,6 +104,7 @@ export function App() {
     createDefaultBusinessWorkspaceState(),
   );
   const [isBusinessWorkspaceLoading, setIsBusinessWorkspaceLoading] = useState(false);
+  const [isBusinessProfileOpen, setIsBusinessProfileOpen] = useState(false);
 
   const [workspaceState, setWorkspaceState] = useState<MultiMonthBudgetState>(() =>
     loadMultiMonthBudgetState(initialMonth),
@@ -192,7 +199,22 @@ export function App() {
       if (activeUserIdRef.current === user.id) {
         setIsBusinessWorkspaceLoading(true);
         try {
-          const bw = await loadBusinessWorkspace(user.id);
+          let bw = await loadBusinessWorkspace(user.id);
+          // Promote the email-confirmation business profile hint on first verified sign-in.
+          const pendingBusiness =
+            resolvedProfession === 'business' ? readPendingBusinessProfile(user.email) : null;
+          if (pendingBusiness && !bw.profile.businessName.trim()) {
+            bw = {
+              ...bw,
+              profile: {
+                ...bw.profile,
+                businessName: pendingBusiness.businessName,
+                openingCashBalance: pendingBusiness.openingCashBalance,
+              },
+            };
+            await persistBusinessWorkspace(user.id, bw);
+            clearPendingBusinessProfile(user.email);
+          }
           if (activeUserIdRef.current === user.id) {
             setBusinessWorkspace(bw);
           }
@@ -274,6 +296,7 @@ export function App() {
         setIsSavingProfession(false);
         setBusinessWorkspace(createDefaultBusinessWorkspaceState());
         setIsBusinessWorkspaceLoading(false);
+        setIsBusinessProfileOpen(false);
         setIsQuickLoggerDirty(false);
         setIsActivityEditing(false);
         setIsSplitRuleEditorOpen(false);
@@ -633,6 +656,19 @@ export function App() {
     })();
   }
 
+  async function handleSaveBusinessProfile(profile: BusinessProfile) {
+    const next: BusinessWorkspaceState = {
+      ...businessWorkspace,
+      profile,
+      updatedAt: new Date().toISOString(),
+    };
+    setBusinessWorkspace(next);
+    if (!authUser) return;
+    // Persists to localStorage first, then Supabase user metadata (with local fallback).
+    await persistBusinessWorkspace(authUser.id, next);
+    showSuccessNotice('Business profile saved.');
+  }
+
   async function handleSignOut() {
     const currentMonth = getMonthYearKey();
     activeUserIdRef.current = null;
@@ -666,7 +702,10 @@ export function App() {
     return isEditingIncome || isQuickLoggerDirty || isActivityEditing || isSplitRuleEditorOpen || isBusinessDirty;
   }
 
-  async function handleProfessionChoice(next: Profession) {
+  async function handleProfessionChoice(
+    next: Profession,
+    businessDetails?: BusinessOnboardingDetails,
+  ) {
     if (!authUser) return;
     setIsSavingProfession(true);
     setSyncError(null);
@@ -676,6 +715,22 @@ export function App() {
       setAuthUser((prev) =>
         prev ? ({ ...prev, user_metadata: { ...(prev.user_metadata ?? {}), profession: next } } as User) : prev,
       );
+
+      // Newly onboarded Business users must have a business name before entering the workspace.
+      if (next === 'business' && businessDetails) {
+        const nextWorkspace: BusinessWorkspaceState = {
+          ...businessWorkspace,
+          profile: {
+            ...businessWorkspace.profile,
+            businessName: businessDetails.businessName,
+            openingCashBalance: businessDetails.openingCashBalance,
+          },
+          updatedAt: new Date().toISOString(),
+        };
+        setBusinessWorkspace(nextWorkspace);
+        await persistBusinessWorkspace(authUser.id, nextWorkspace);
+      }
+
       setProfession(next);
       setIsProfessionReady(true);
       showSuccessNotice(`Profession saved: ${professionLabel(next)}.`);
@@ -704,6 +759,7 @@ export function App() {
     setIsQuickLoggerDirty(false);
     setIsActivityEditing(false);
     setIsBusinessDirty(false);
+    setIsBusinessProfileOpen(false);
     setIsAuthModalOpen(false);
     setIsReportModalOpen(false);
     setRolloverPromptMonth(null);
@@ -784,6 +840,27 @@ export function App() {
     );
   }
 
+  // Existing Business users without a business name are blocked until the profile is completed.
+  const needsBusinessProfile =
+    profession === 'business' &&
+    !isBusinessWorkspaceLoading &&
+    !businessWorkspace.profile.businessName.trim();
+
+  if (needsBusinessProfile) {
+    return (
+      <>
+        <BusinessProfileModal
+          isOpen
+          blocking
+          profile={businessWorkspace.profile}
+          onSave={handleSaveBusinessProfile}
+          onSignOut={() => void handleSignOut()}
+        />
+        <AppToast notice={toastNotice} onDismiss={dismissToastNotice} />
+      </>
+    );
+  }
+
   return (
     <div className="min-h-screen bg-[#090A0F] text-[#F3F4F6]">
       <main className="mx-auto max-w-[1120px] space-y-6 px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -839,6 +916,7 @@ export function App() {
           ) : activeTab === 'analytics' ? (
             <BusinessAnalyticsView
               workspace={businessWorkspace}
+              onOpenProfile={() => setIsBusinessProfileOpen(true)}
               onBlockedFutureDate={showFutureDateNotice}
             />
           ) : (
@@ -847,6 +925,7 @@ export function App() {
               workspace={businessWorkspace}
               onChange={handleBusinessWorkspaceChange}
               onDirtyChange={setIsBusinessDirty}
+              onOpenProfile={() => setIsBusinessProfileOpen(true)}
             />
           )
         ) : activeTab === 'dashboard' ? (
@@ -920,6 +999,15 @@ export function App() {
           />
         )}
       </main>
+
+      {isBusinessProfileOpen && profession === 'business' && !needsBusinessProfile && (
+        <BusinessProfileModal
+          isOpen
+          profile={businessWorkspace.profile}
+          onSave={handleSaveBusinessProfile}
+          onClose={() => setIsBusinessProfileOpen(false)}
+        />
+      )}
 
       {isAuthModalOpen && (
         <AuthModal isOpen={isAuthModalOpen} onClose={() => setIsAuthModalOpen(false)} />

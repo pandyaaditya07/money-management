@@ -1,5 +1,5 @@
-import { ChevronLeft, ChevronRight, TrendingUp } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { Building2, Check, ChevronLeft, ChevronRight, MoreVertical, Settings2, TrendingUp } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Area,
   AreaChart,
@@ -32,7 +32,7 @@ import {
   shiftMonthYear,
 } from '../utils/dateUtils.ts';
 
-type AnalyticsViewMode = 'combined' | 'income' | 'spending' | 'netProfit';
+type ChartMode = 'overlay' | 'single' | 'parallel';
 type SeriesKey = 'income' | 'spending' | 'netProfit';
 
 interface SeriesConfig {
@@ -49,15 +49,15 @@ const SERIES_CONFIGS: readonly SeriesConfig[] = [
   { key: 'netProfit', label: 'Net Profit', description: 'Income − Spending', color: '#38BDF8', strokeWidth: 2.75 },
 ];
 
-const VIEW_TABS: readonly { key: AnalyticsViewMode; label: string }[] = [
-  { key: 'combined', label: 'Combined' },
-  { key: 'income', label: 'Income' },
-  { key: 'spending', label: 'Spending' },
-  { key: 'netProfit', label: 'Net Profit' },
-];
+const SINGLE_SERIES_LABELS: Record<SeriesKey, string> = {
+  income: 'Income only',
+  spending: 'Spending only',
+  netProfit: 'Net Profit only',
+};
 
 interface BusinessAnalyticsViewProps {
   workspace: BusinessWorkspaceState;
+  onOpenProfile?: () => void;
   onBlockedFutureDate?: () => void;
 }
 
@@ -90,16 +90,67 @@ function BusinessChartTooltip({ active, payload, visibleSeries }: ChartTooltipPr
   );
 }
 
-export function BusinessAnalyticsView({ workspace, onBlockedFutureDate }: BusinessAnalyticsViewProps) {
+interface SingleSeriesTooltipProps {
+  active?: boolean;
+  payload?: readonly { payload?: BusinessMonthlyPoint }[];
+  seriesKey: SeriesKey;
+}
+
+function SingleSeriesTooltip({ active, payload, seriesKey }: SingleSeriesTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  const point = payload[0]?.payload;
+  if (!point) return null;
+  const cfg = SERIES_CONFIGS.find((c) => c.key === seriesKey);
+  if (!cfg) return null;
+  return (
+    <div className="min-w-[180px] rounded-2xl border border-white/15 bg-[#0D1018]/95 p-3 text-xs shadow-[0_18px_45px_rgba(0,0,0,0.75)] backdrop-blur-md">
+      <div className="font-semibold text-white tabular-nums">{monthLongLabel(point.month)}</div>
+      <div className="mt-1.5 flex items-center justify-between gap-4 tabular-nums">
+        <div className="flex items-center gap-2 text-[#CBD5E1]">
+          <span className="h-2 w-2 rounded-full" style={{ backgroundColor: cfg.color }} />
+          <span>{cfg.label}</span>
+        </div>
+        <span className="font-bold text-white">{formatTooltipINR(point[cfg.key])}</span>
+      </div>
+    </div>
+  );
+}
+
+export function BusinessAnalyticsView({
+  workspace,
+  onOpenProfile,
+  onBlockedFutureDate,
+}: BusinessAnalyticsViewProps) {
   const now = useNow();
   const [selectedMonth, setSelectedMonth] = useState<string>(() => getMonthYearKey(now));
-  const [view, setView] = useState<AnalyticsViewMode>('combined');
+  const [chartMode, setChartMode] = useState<ChartMode>('overlay');
+  const [singleSeries, setSingleSeries] = useState<SeriesKey>('income');
   const [visibleSeries, setVisibleSeries] = useState<Record<SeriesKey, boolean>>({
     income: true,
     spending: true,
     netProfit: true,
   });
+  const [isChartMenuOpen, setIsChartMenuOpen] = useState(false);
   const [futureNotice, setFutureNotice] = useState<string | null>(null);
+  const chartMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isChartMenuOpen) return;
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') setIsChartMenuOpen(false);
+    }
+    function handlePointerDown(event: MouseEvent) {
+      if (chartMenuRef.current && !chartMenuRef.current.contains(event.target as Node)) {
+        setIsChartMenuOpen(false);
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('mousedown', handlePointerDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('mousedown', handlePointerDown);
+    };
+  }, [isChartMenuOpen]);
 
   const currentMonthKey = getMonthYearKey(now);
   const currentYear = now.getFullYear();
@@ -115,13 +166,21 @@ export function BusinessAnalyticsView({ workspace, onBlockedFutureDate }: Busine
   const yearTotals = useMemo(() => sumSeries(seriesData), [seriesData]);
 
   const activeSeries: Record<SeriesKey, boolean> =
-    view === 'combined'
-      ? visibleSeries
-      : { income: view === 'income', spending: view === 'spending', netProfit: view === 'netProfit' };
+    chartMode === 'single'
+      ? { income: singleSeries === 'income', spending: singleSeries === 'spending', netProfit: singleSeries === 'netProfit' }
+      : chartMode === 'parallel'
+        ? { income: true, spending: true, netProfit: true }
+        : visibleSeries;
 
   const selectedMonthLabel = formatMonthYearLabel(selectedMonth);
   const selectedMonthShort = seriesData[monthIndex]?.label ?? '';
-  const activeViewConfig = VIEW_TABS.find((t) => t.key === view) ?? VIEW_TABS[0];
+  const activeSeriesCount = SERIES_CONFIGS.filter((cfg) => visibleSeries[cfg.key]).length;
+  const chartModeLabel =
+    chartMode === 'parallel'
+      ? 'Parallel graphs'
+      : chartMode === 'single'
+        ? SINGLE_SERIES_LABELS[singleSeries]
+        : `Overlay (${activeSeriesCount} ${activeSeriesCount === 1 ? 'series' : 'series'})`;
 
   function blockFuture() {
     const message = 'Future months are locked. Select the current or an earlier month.';
@@ -150,6 +209,76 @@ export function BusinessAnalyticsView({ workspace, onBlockedFutureDate }: Busine
     setSelectedMonth(target);
   }
 
+  function toggleOverlaySeries(key: SeriesKey) {
+    setChartMode('overlay');
+    setVisibleSeries((prev) => ({ ...prev, [key]: !prev[key] }));
+  }
+
+  function handleLegendClick(key: SeriesKey) {
+    if (chartMode === 'single') {
+      setSingleSeries(key);
+      return;
+    }
+    if (chartMode === 'parallel') return;
+    toggleOverlaySeries(key);
+  }
+
+  function renderAreaChart(cfg: SeriesConfig, visible: Record<SeriesKey, boolean>, height: number, showHeader = false) {
+    const shown = SERIES_CONFIGS.filter((item) => visible[item.key]);
+    const gradientPrefix = showHeader ? 'businessOverlay' : 'businessSingle';
+    return (
+      <div style={{ height }} className="w-full">
+        <ResponsiveContainer width="100%" height="100%">
+          <AreaChart data={seriesData} margin={{ top: 10, right: 14, left: 4, bottom: 4 }}>
+            <defs>
+              {shown.map((item) => (
+                <linearGradient key={item.key} id={`${gradientPrefix}-${item.key}`} x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor={item.color} stopOpacity={0.3} />
+                  <stop offset="100%" stopColor={item.color} stopOpacity={0.02} />
+                </linearGradient>
+              ))}
+            </defs>
+            <CartesianGrid stroke="rgba(255,255,255,0.06)" />
+            <XAxis dataKey="label" stroke="#6B7280" tick={{ fill: '#9CA3AF', fontSize: 11 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.12)' }} />
+            <YAxis
+              stroke="#6B7280"
+              tickFormatter={formatCompactINR}
+              tick={{ fill: '#9CA3AF', fontSize: 11 }}
+              tickLine={false}
+              axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
+              width={66}
+            />
+            <Tooltip
+              content={
+                showHeader
+                  ? <BusinessChartTooltip visibleSeries={visible} />
+                  : <SingleSeriesTooltip seriesKey={cfg.key} />
+              }
+            />
+            <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
+            {selectedMonthShort && (
+              <ReferenceLine x={selectedMonthShort} stroke="#FBBF24" strokeDasharray="4 4" strokeOpacity={0.65} />
+            )}
+            {shown.map((item) => (
+              <Area
+                key={item.key}
+                type="monotone"
+                dataKey={item.key}
+                name={item.label}
+                stroke={item.color}
+                strokeWidth={item.strokeWidth}
+                fill={`url(#${gradientPrefix}-${item.key})`}
+                dot={{ r: 3, fill: item.color, stroke: '#12151E', strokeWidth: 1 }}
+                activeDot={{ r: 5, fill: item.color, stroke: '#12151E', strokeWidth: 2 }}
+                isAnimationActive={false}
+              />
+            ))}
+          </AreaChart>
+        </ResponsiveContainer>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       <section
@@ -160,9 +289,24 @@ export function BusinessAnalyticsView({ workspace, onBlockedFutureDate }: Busine
           <div className="inline-flex items-center gap-2 rounded-full border border-[#34D399]/25 bg-[#0D241F] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#6EE7B7]">
             <TrendingUp className="h-3.5 w-3.5" /> Business Analytics
           </div>
-          <h2 className="mt-2 text-xl font-bold text-white">Income, Spending &amp; Net Profit</h2>
+          <div className="mt-2 flex flex-wrap items-center gap-2.5">
+            <Building2 className="h-5 w-5 text-[#34D399]" />
+            <h2 className="text-xl font-bold text-white">
+              {workspace.profile.businessName || 'Business Analytics'}
+            </h2>
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="inline-flex items-center gap-1.5 rounded-full border border-[#34D399]/30 bg-[#0D241F] px-2.5 py-1 text-[11px] font-semibold text-[#6EE7B7] transition hover:border-[#34D399]/60 cursor-pointer"
+                title="Edit business name and opening cash balance"
+              >
+                <Settings2 className="h-3.5 w-3.5" /> Business Profile
+              </button>
+            )}
+          </div>
           <p className="mt-1 text-xs text-[#8A94A6]">
-            Spending = Raw Material / Import Purchases + Salaries Paid. Owner Draws affect cash only, never net profit.
+            Income, Spending &amp; Net Profit. Spending = Raw Material / Import Purchases + Salaries Paid. Owner Draws affect cash only, never net profit.
           </p>
         </div>
 
@@ -280,95 +424,157 @@ export function BusinessAnalyticsView({ workspace, onBlockedFutureDate }: Busine
 
       <section aria-label="Business chart" className="rounded-[20px] border border-white/[0.08] bg-[#12151E] p-5 shadow-[0_14px_34px_rgba(0,0,0,0.35)] sm:p-6">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <div className="flex items-center gap-2 rounded-xl border border-white/[0.08] bg-[#090A0F] p-1">
-              {VIEW_TABS.map((tab) => (
-                <button
-                  key={tab.key}
-                  type="button"
-                  onClick={() => setView(tab.key)}
-                  aria-pressed={view === tab.key}
-                  className={`rounded-lg px-3 py-2 text-xs font-semibold transition cursor-pointer ${
-                    view === tab.key ? 'bg-[#1B2A4A] text-[#60A5FA]' : 'text-[#9CA3AF] hover:text-white'
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-sm font-semibold text-white">Business Trends ({year})</h3>
+              <span className="rounded-full border border-[#3B82F6]/25 bg-[#142038] px-2.5 py-0.5 text-[11px] font-medium text-[#93C5FD]">
+                {chartModeLabel}
+              </span>
             </div>
-            <p className="mt-2 text-xs text-[#8A94A6]">
-              {view === 'combined'
-                ? 'Combined view: Income, Spending (Raw Materials + Salaries Paid) and Net Profit for Jan–Dec.'
-                : `${activeViewConfig.label} view: ${SERIES_CONFIGS.find((c) => c.key === view)?.description} for Jan–Dec ${year}.`}
+            <p className="mt-1.5 text-xs text-[#8A94A6]">
+              {chartMode === 'parallel'
+                ? 'Parallel view: inspect Income, Spending and Net Profit side-by-side.'
+                : chartMode === 'single'
+                  ? `Single graph: ${SERIES_CONFIGS.find((c) => c.key === singleSeries)?.description} for Jan–Dec ${year}.`
+                  : 'Overlay view: plot multiple series on one graph. Use the 3-dot menu to switch to a single graph or parallel graphs.'}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {SERIES_CONFIGS.map((cfg) => {
-              const enabled = activeSeries[cfg.key];
-              return (
-                <button
-                  key={cfg.key}
-                  type="button"
-                  disabled={view !== 'combined'}
-                  onClick={() => setVisibleSeries((prev) => ({ ...prev, [cfg.key]: !prev[cfg.key] }))}
-                  aria-pressed={view === 'combined' ? enabled : undefined}
-                  className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
-                    view === 'combined' ? 'cursor-pointer' : 'cursor-default opacity-70'
-                  } ${enabled ? 'border-white/15 bg-[#0B0D14] text-[#E5E7EB]' : 'border-white/[0.06] bg-transparent text-[#6B7280]'}`}
-                  title={cfg.description}
+            {/* Interactive legend toggles (same pattern as Job mode AnalyticsView) */}
+            <div
+              role="group"
+              aria-label="Toggle business chart series"
+              className="flex flex-wrap items-center gap-2"
+            >
+              {SERIES_CONFIGS.map((cfg) => {
+                const enabled = activeSeries[cfg.key];
+                return (
+                  <button
+                    key={cfg.key}
+                    type="button"
+                    onClick={() => handleLegendClick(cfg.key)}
+                    aria-pressed={enabled}
+                    className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition cursor-pointer ${
+                      enabled ? 'border-white/15 bg-[#0B0D14] text-[#E5E7EB]' : 'border-white/[0.06] bg-transparent text-[#6B7280]'
+                    }`}
+                    title={cfg.description}
+                  >
+                    <span className="h-2 w-2 rounded-full" style={{ backgroundColor: enabled ? cfg.color : '#4B5563' }} />
+                    {cfg.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 3-dot chart selector */}
+            <div className="relative" ref={chartMenuRef}>
+              <button
+                type="button"
+                onClick={() => setIsChartMenuOpen((prev) => !prev)}
+                aria-label="Chart view options"
+                aria-expanded={isChartMenuOpen}
+                aria-haspopup="menu"
+                title="Chart view options"
+                className="inline-flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.1] bg-[#0B0D14] text-[#CBD5E1] transition hover:border-white/25 hover:text-white cursor-pointer"
+              >
+                <MoreVertical className="h-4 w-4" />
+              </button>
+
+              {isChartMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Select chart display mode"
+                  className="absolute right-0 z-30 mt-2 w-64 rounded-2xl border border-white/10 bg-[#12151E] p-2 shadow-[0_24px_60px_rgba(0,0,0,0.7)]"
                 >
-                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: enabled ? cfg.color : '#4B5563' }} />
-                  {cfg.label}
-                </button>
-              );
-            })}
+                  <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8A94A6]">
+                    Overlay multiple series
+                  </p>
+                  {SERIES_CONFIGS.map((cfg) => (
+                    <button
+                      key={`overlay-${cfg.key}`}
+                      type="button"
+                      role="menuitemcheckbox"
+                      aria-checked={chartMode === 'overlay' && visibleSeries[cfg.key]}
+                      onClick={() => toggleOverlaySeries(cfg.key)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-[#E5E7EB] transition hover:bg-white/5 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: cfg.color }} />
+                        {cfg.label}
+                      </span>
+                      {chartMode === 'overlay' && visibleSeries[cfg.key] && <Check className="h-3.5 w-3.5 text-[#34D399]" />}
+                    </button>
+                  ))}
+
+                  <div className="my-1.5 border-t border-white/[0.08]" />
+                  <p className="px-2.5 py-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[#8A94A6]">
+                    Inspect one graph
+                  </p>
+                  {SERIES_CONFIGS.map((cfg) => (
+                    <button
+                      key={`single-${cfg.key}`}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={chartMode === 'single' && singleSeries === cfg.key}
+                      onClick={() => { setChartMode('single'); setSingleSeries(cfg.key); setIsChartMenuOpen(false); }}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs text-[#E5E7EB] transition hover:bg-white/5 cursor-pointer"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: cfg.color }} />
+                        {SINGLE_SERIES_LABELS[cfg.key]}
+                      </span>
+                      {chartMode === 'single' && singleSeries === cfg.key && <Check className="h-3.5 w-3.5 text-[#60A5FA]" />}
+                    </button>
+                  ))}
+
+                  <div className="my-1.5 border-t border-white/[0.08]" />
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={chartMode === 'parallel'}
+                    onClick={() => { setChartMode('parallel'); setIsChartMenuOpen(false); }}
+                    className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-semibold text-[#E5E7EB] transition hover:bg-white/5 cursor-pointer"
+                  >
+                    <span>Parallel graphs (side-by-side)</span>
+                    {chartMode === 'parallel' && <Check className="h-3.5 w-3.5 text-[#34D399]" />}
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </div>
 
-        <div className="mt-5 h-[320px] w-full">
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={seriesData} margin={{ top: 10, right: 14, left: 4, bottom: 4 }}>
-              <defs>
-                {SERIES_CONFIGS.map((cfg) => (
-                  <linearGradient key={cfg.key} id={`businessFill-${cfg.key}`} x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="0%" stopColor={cfg.color} stopOpacity={0.3} />
-                    <stop offset="100%" stopColor={cfg.color} stopOpacity={0.02} />
-                  </linearGradient>
-                ))}
-              </defs>
-              <CartesianGrid stroke="rgba(255,255,255,0.06)" />
-              <XAxis dataKey="label" stroke="#6B7280" tick={{ fill: '#9CA3AF', fontSize: 11 }} tickLine={false} axisLine={{ stroke: 'rgba(255,255,255,0.12)' }} />
-              <YAxis
-                stroke="#6B7280"
-                tickFormatter={formatCompactINR}
-                tick={{ fill: '#9CA3AF', fontSize: 11 }}
-                tickLine={false}
-                axisLine={{ stroke: 'rgba(255,255,255,0.12)' }}
-                width={66}
-              />
-              <Tooltip content={<BusinessChartTooltip visibleSeries={activeSeries} />} />
-              <ReferenceLine y={0} stroke="rgba(255,255,255,0.2)" />
-              {selectedMonthShort && (
-                <ReferenceLine x={selectedMonthShort} stroke="#FBBF24" strokeDasharray="4 4" strokeOpacity={0.65} />
-              )}
-              {SERIES_CONFIGS.filter((cfg) => activeSeries[cfg.key]).map((cfg) => (
-                <Area
-                  key={cfg.key}
-                  type="monotone"
-                  dataKey={cfg.key}
-                  name={cfg.label}
-                  stroke={cfg.color}
-                  strokeWidth={cfg.strokeWidth}
-                  fill={`url(#businessFill-${cfg.key})`}
-                  dot={{ r: 3, fill: cfg.color, stroke: '#12151E', strokeWidth: 1 }}
-                  activeDot={{ r: 5, fill: cfg.color, stroke: '#12151E', strokeWidth: 2 }}
-                  isAnimationActive={false}
-                />
-              ))}
-            </AreaChart>
-          </ResponsiveContainer>
-        </div>
+        {chartMode === 'parallel' ? (
+          <div className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+            {SERIES_CONFIGS.map((cfg) => (
+              <div key={cfg.key} className="rounded-2xl border border-white/[0.07] bg-[#0B0D14] p-4">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: cfg.color }} />
+                      <p className="text-xs font-semibold text-white">{cfg.label}</p>
+                    </div>
+                    <p className="mt-0.5 text-[10px] text-[#8A94A6]">{cfg.description}</p>
+                  </div>
+                  <p className="text-xs font-bold tabular-nums text-white">{formatTooltipINR(yearTotals[cfg.key])}</p>
+                </div>
+                <div className="mt-3">
+                  {renderAreaChart(cfg, { income: cfg.key === 'income', spending: cfg.key === 'spending', netProfit: cfg.key === 'netProfit' }, 210)}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="mt-5">
+            {renderAreaChart(
+              SERIES_CONFIGS.find((c) => c.key === singleSeries) ?? SERIES_CONFIGS[0],
+              activeSeries,
+              320,
+              chartMode === 'overlay',
+            )}
+          </div>
+        )}
 
         <p className="mt-2 text-[11px] text-[#6B7280] tabular-nums">
           {year} totals — Income: <span className="text-[#34D399]">{formatTooltipINR(yearTotals.income)}</span> • Spending:{' '}

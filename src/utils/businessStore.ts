@@ -107,6 +107,7 @@ function normalizeEmployees(raw: unknown): BusinessEmployee[] {
       join_date,
       email_ID: asString(item.email_ID).trim(),
       phone_number: asString(item.phone_number).trim(),
+      address: asString(item.address).trim(),
       salary: asNonNegativeNumber(item.salary),
       createdAt: asString(item.createdAt) || new Date().toISOString(),
       updatedAt: asString(item.updatedAt) || asString(item.createdAt) || new Date().toISOString(),
@@ -165,8 +166,12 @@ function normalizeSalarySlips(raw: unknown): BusinessSalarySlip[] {
         join_date: asString(snap.join_date).trim(),
         email_ID: asString(snap.email_ID).trim(),
         phone_number: asString(snap.phone_number).trim(),
+        address: asString(snap.address).trim() || undefined,
         salary: asNonNegativeNumber(snap.salary),
       },
+      ...(asString(item.businessNameSnapshot).trim()
+        ? { businessNameSnapshot: asString(item.businessNameSnapshot).trim() }
+        : {}),
       immutable: true,
     });
   }
@@ -299,5 +304,60 @@ export async function persistBusinessWorkspace(
 
   if (error) {
     throw error;
+  }
+}
+
+/**
+ * Short-lived local hint for the email-confirmation registration flow.
+ * Carries the required Business profile until the user's first verified sign-in,
+ * when App.tsx promotes it into the persisted business workspace.
+ */
+const PENDING_BUSINESS_PROFILE_PREFIX = 'money_management_pending_business_v1';
+
+export interface PendingBusinessProfile {
+  businessName: string;
+  openingCashBalance: number;
+}
+
+function getPendingBusinessKey(email: string): string {
+  return `${PENDING_BUSINESS_PROFILE_PREFIX}:${email.trim().toLowerCase()}`;
+}
+
+export function savePendingBusinessProfile(
+  email: string,
+  profile: PendingBusinessProfile,
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getPendingBusinessKey(email), JSON.stringify(profile));
+  } catch {
+    // Ignore local cache failures.
+  }
+}
+
+export function readPendingBusinessProfile(email: string | null | undefined): PendingBusinessProfile | null {
+  if (typeof window === 'undefined' || !email) return null;
+  try {
+    const raw = window.localStorage.getItem(getPendingBusinessKey(email));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as unknown;
+    if (!isRecord(parsed)) return null;
+    const businessName = asString(parsed.businessName).trim();
+    if (!businessName) return null;
+    return {
+      businessName,
+      openingCashBalance: asNonNegativeNumber(parsed.openingCashBalance, 0),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingBusinessProfile(email: string | null | undefined): void {
+  if (typeof window === 'undefined' || !email) return;
+  try {
+    window.localStorage.removeItem(getPendingBusinessKey(email));
+  } catch {
+    // Ignore.
   }
 }

@@ -1,6 +1,12 @@
-import { BriefcaseBusiness, Download, FileText, IndianRupee, Lock, Plus, ReceiptIndianRupee, ShoppingCart, UserRound, Wallet } from 'lucide-react';
+import { BriefcaseBusiness, Building2, Download, FileText, IndianRupee, Lock, MapPin, Pencil, Plus, ReceiptIndianRupee, Settings2, ShoppingCart, Trash2, UserRound, Wallet } from 'lucide-react';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { BusinessEmployee, BusinessWorkspaceState } from '../types/business.ts';
+import type {
+  BusinessEmployee,
+  BusinessOwnerDrawEntry,
+  BusinessPurchaseEntry,
+  BusinessSaleEntry,
+  BusinessWorkspaceState,
+} from '../types/business.ts';
 import { calculateBusinessMetrics, getBusinessProductNames } from '../utils/businessEngine.ts';
 import { formatINR, parseAmountInput } from '../utils/budgetEngine.ts';
 import { combineDateAndTimeToIso, getLocalDateKey, getLocalTime24, getMonthYearKey } from '../utils/dateUtils.ts';
@@ -20,6 +26,7 @@ interface Props {
   workspace: BusinessWorkspaceState;
   onChange: (next: BusinessWorkspaceState) => void;
   onDirtyChange?: (dirty: boolean) => void;
+  onOpenProfile?: () => void;
 }
 
 function uid(): string {
@@ -31,13 +38,21 @@ function nowIsoForDate(dateKey: string, time: string): string {
   return combineDateAndTimeToIso(dateKey, time);
 }
 
+function splitIsoToDateAndTime(iso: string): { date: string; time: string } {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) {
+    return { date: getLocalDateKey(), time: getLocalTime24() };
+  }
+  return { date: getLocalDateKey(parsed), time: getLocalTime24(parsed) };
+}
+
 function monthLabel(month: string): string {
   const [y, m] = month.split('-').map(Number);
   const d = new Date(y, (m || 1) - 1, 1);
   return d.toLocaleString('en-IN', { month: 'long', year: 'numeric' });
 }
 
-export function BusinessDashboard({ username, workspace, onChange, onDirtyChange }: Props) {
+export function BusinessDashboard({ username, workspace, onChange, onDirtyChange, onOpenProfile }: Props) {
   const [tab, setTab] = useState<BusinessTab>('sales');
   const [month, setMonth] = useState(getMonthYearKey());
   const [selectedProduct, setSelectedProduct] = useState<string>('__all__');
@@ -51,6 +66,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
   const [saleTime, setSaleTime] = useState(getLocalTime24());
   const [saleNotes, setSaleNotes] = useState('');
   const [saleError, setSaleError] = useState<string | null>(null);
+  const [editingSaleId, setEditingSaleId] = useState<string | null>(null);
 
   // Purchase form
   const [purDesc, setPurDesc] = useState('');
@@ -59,6 +75,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
   const [purTime, setPurTime] = useState(getLocalTime24());
   const [purNotes, setPurNotes] = useState('');
   const [purError, setPurError] = useState<string | null>(null);
+  const [editingPurchaseId, setEditingPurchaseId] = useState<string | null>(null);
 
   // Owner draw form
   const [drawAmount, setDrawAmount] = useState('');
@@ -66,6 +83,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
   const [drawTime, setDrawTime] = useState(getLocalTime24());
   const [drawNote, setDrawNote] = useState('');
   const [drawError, setDrawError] = useState<string | null>(null);
+  const [editingDrawId, setEditingDrawId] = useState<string | null>(null);
 
   // Employee / payroll form
   const [empName, setEmpName] = useState('');
@@ -73,10 +91,12 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
   const [empJoinDate, setEmpJoinDate] = useState(getLocalDateKey());
   const [empEmail, setEmpEmail] = useState('');
   const [empPhone, setEmpPhone] = useState('');
+  const [empAddress, setEmpAddress] = useState('');
   const [empSalary, setEmpSalary] = useState('');
   const [empError, setEmpError] = useState<string | null>(null);
   const [empNotice, setEmpNotice] = useState<string | null>(null);
   const [editingEmployeeId, setEditingEmployeeId] = useState<string | null>(null);
+  const [addressDrafts, setAddressDrafts] = useState<Record<string, string>>({});
   const [slipMonthByEmployee, setSlipMonthByEmployee] = useState<Record<string, string>>({});
   const [slipNotice, setSlipNotice] = useState<{ kind: 'success' | 'error'; message: string } | null>(null);
   const [today] = useState(() => new Date());
@@ -119,11 +139,16 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     purCost.trim() !== '' ||
     purNotes.trim() !== '' ||
     (isOwnerDrawOpen && (drawAmount.trim() !== '' || drawNote.trim() !== '')) ||
+    editingSaleId !== null ||
+    editingPurchaseId !== null ||
+    editingDrawId !== null ||
     empName.trim() !== '' ||
     empDob.trim() !== '' ||
     empEmail.trim() !== '' ||
     empPhone.trim() !== '' ||
+    empAddress.trim() !== '' ||
     empSalary.trim() !== '' ||
+    Object.values(addressDrafts).some((v) => v.trim() !== '') ||
     (editingEmployeeId !== null && (empJoinDate.trim() !== '' || empName.trim() !== ''));
 
   useEffect(() => {
@@ -140,6 +165,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     setEmpJoinDate(getLocalDateKey());
     setEmpEmail('');
     setEmpPhone('');
+    setEmpAddress('');
     setEmpSalary('');
     setEmpError(null);
     setEditingEmployeeId(null);
@@ -152,10 +178,33 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     setEmpJoinDate(emp.join_date);
     setEmpEmail(emp.email_ID);
     setEmpPhone(emp.phone_number);
+    setEmpAddress(emp.address || '');
     setEmpSalary(String(emp.salary ?? ''));
     setEmpError(null);
     setEmpNotice(null);
     setTab('payroll');
+  }
+
+  function saveEmployeeAddress(employeeId: string) {
+    const address = (addressDrafts[employeeId] ?? '').trim();
+    if (!address) {
+      setSlipNotice({ kind: 'error', message: 'Employee address is required before generating a salary slip.' });
+      return;
+    }
+    const exists = workspace.employees.some((e) => e.id === employeeId);
+    if (!exists) return;
+    push({
+      ...workspace,
+      employees: workspace.employees.map((e) =>
+        e.id === employeeId ? { ...e, address, updatedAt: new Date().toISOString() } : e,
+      ),
+    });
+    setAddressDrafts((prev) => {
+      const next = { ...prev };
+      delete next[employeeId];
+      return next;
+    });
+    setSlipNotice({ kind: 'success', message: 'Employee address saved. You can now generate a new salary slip.' });
   }
 
   function submitEmployee(e: FormEvent) {
@@ -167,6 +216,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     const join_date = empJoinDate.trim();
     const email_ID = empEmail.trim();
     const phone_number = empPhone.trim();
+    const address = empAddress.trim();
     const salary = parseAmountInput(empSalary);
 
     if (!employee_name) { setEmpError('Employee name is required.'); return; }
@@ -176,6 +226,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     if (!email_ID) { setEmpError('Email ID is required.'); return; }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email_ID)) { setEmpError('Enter a valid email ID.'); return; }
     if (!phone_number) { setEmpError('Phone number is required.'); return; }
+    if (!address) { setEmpError('Employee address is required.'); return; }
     if (Number.isNaN(salary) || salary < 0) { setEmpError('Enter a valid salary amount.'); return; }
 
     if (editingEmployeeId) {
@@ -188,6 +239,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
         join_date,
         email_ID,
         phone_number,
+        address,
         salary,
         updatedAt: new Date().toISOString(),
       } : x);
@@ -204,6 +256,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
       join_date,
       email_ID,
       phone_number,
+      address,
       salary,
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
@@ -233,6 +286,13 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
 
   function handleGenerateSlip(employee: BusinessEmployee) {
     setSlipNotice(null);
+    if (!employee.address?.trim()) {
+      setSlipNotice({
+        kind: 'error',
+        message: `Complete ${employee.employee_name}'s address before generating a new salary slip. Existing immutable slips are unaffected.`,
+      });
+      return;
+    }
     const monthKey = getSelectedSlipMonth(employee.id);
     if (!/^\d{4}-\d{2}$/.test(monthKey)) {
       setSlipNotice({ kind: 'error', message: 'Select a valid month for salary slip generation.' });
@@ -242,7 +302,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     if (!result.created) {
       setSlipNotice({
         kind: 'error',
-        message: `A salary slip for ${employee.employee_name} (${result.slip.monthLabel}) already exists. Slips are immutable; you can view or re-download it.`,
+        message: `Conflict: a salary slip for ${employee.employee_name} (${result.slip.monthLabel}) already exists. Historical slips are immutable and cannot be replaced or overwritten — view or re-download it instead.`,
       });
       return;
     }
@@ -265,6 +325,32 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     downloadSalarySlipPdf(slip, workspace.profile.businessName);
   }
 
+  function resetSaleForm() {
+    setSaleProduct(''); setSaleSell(''); setSaleCost(''); setSaleNotes('');
+    setSaleDate(getLocalDateKey()); setSaleTime(getLocalTime24());
+    setSaleError(null);
+    setEditingSaleId(null);
+  }
+
+  function beginEditSale(entry: BusinessSaleEntry) {
+    setEditingSaleId(entry.id);
+    setSaleProduct(entry.productName);
+    setSaleSell(String(entry.sellPrice));
+    setSaleCost(String(entry.costPrice));
+    const { date, time } = splitIsoToDateAndTime(entry.date);
+    setSaleDate(date);
+    setSaleTime(time);
+    setSaleNotes(entry.notes || '');
+    setSaleError(null);
+    setTab('sales');
+  }
+
+  function deleteSale(id: string) {
+    if (!window.confirm('Delete this sale entry? Business cash, net profit and margin rollups will be recalculated immediately.')) return;
+    push({ ...workspace, sales: workspace.sales.filter((s) => s.id !== id) });
+    if (editingSaleId === id) resetSaleForm();
+  }
+
   function submitSale(e: FormEvent) {
     e.preventDefault();
     setSaleError(null);
@@ -275,18 +361,60 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     if (Number.isNaN(sellPrice) || sellPrice < 0) { setSaleError('Enter a valid sell price.'); return; }
     if (Number.isNaN(costPrice) || costPrice < 0) { setSaleError('Enter a valid cost price.'); return; }
     if (!saleDate) { setSaleError('Date is required.'); return; }
-    const entry = {
+    const date = nowIsoForDate(saleDate, saleTime || '12:00');
+    const notes = saleNotes.trim() || undefined;
+
+    if (editingSaleId) {
+      if (!workspace.sales.some((s) => s.id === editingSaleId)) {
+        setSaleError('Sale entry not found.');
+        return;
+      }
+      push({
+        ...workspace,
+        sales: workspace.sales.map((s) =>
+          s.id === editingSaleId ? { ...s, productName, sellPrice, costPrice, date, notes } : s,
+        ),
+      });
+      resetSaleForm();
+      return;
+    }
+
+    const entry: BusinessSaleEntry = {
       id: uid(),
       productName,
       sellPrice,
       costPrice,
-      date: nowIsoForDate(saleDate, saleTime || '12:00'),
-      notes: saleNotes.trim() || undefined,
+      date,
+      notes,
       createdAt: new Date().toISOString(),
     };
     push({ ...workspace, sales: [entry, ...workspace.sales] });
-    setSaleProduct(''); setSaleSell(''); setSaleCost(''); setSaleNotes('');
-    setSaleDate(getLocalDateKey()); setSaleTime(getLocalTime24());
+    resetSaleForm();
+  }
+
+  function resetPurchaseForm() {
+    setPurDesc(''); setPurCost(''); setPurNotes('');
+    setPurDate(getLocalDateKey()); setPurTime(getLocalTime24());
+    setPurError(null);
+    setEditingPurchaseId(null);
+  }
+
+  function beginEditPurchase(entry: BusinessPurchaseEntry) {
+    setEditingPurchaseId(entry.id);
+    setPurDesc(entry.itemDescription);
+    setPurCost(String(entry.costAmount));
+    const { date, time } = splitIsoToDateAndTime(entry.date);
+    setPurDate(date);
+    setPurTime(time);
+    setPurNotes(entry.notes || '');
+    setPurError(null);
+    setTab('purchases');
+  }
+
+  function deletePurchase(id: string) {
+    if (!window.confirm('Delete this raw material / import purchase? Business cash and net profit will be recalculated immediately.')) return;
+    push({ ...workspace, purchases: workspace.purchases.filter((p) => p.id !== id) });
+    if (editingPurchaseId === id) resetPurchaseForm();
   }
 
   function submitPurchase(e: FormEvent) {
@@ -297,17 +425,59 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     if (!itemDescription) { setPurError('Item / material description is required.'); return; }
     if (Number.isNaN(costAmount) || costAmount < 0) { setPurError('Enter a valid cost amount.'); return; }
     if (!purDate) { setPurError('Date is required.'); return; }
-    const entry = {
+    const date = nowIsoForDate(purDate, purTime || '12:00');
+    const notes = purNotes.trim() || undefined;
+
+    if (editingPurchaseId) {
+      if (!workspace.purchases.some((p) => p.id === editingPurchaseId)) {
+        setPurError('Purchase entry not found.');
+        return;
+      }
+      push({
+        ...workspace,
+        purchases: workspace.purchases.map((p) =>
+          p.id === editingPurchaseId ? { ...p, itemDescription, costAmount, date, notes } : p,
+        ),
+      });
+      resetPurchaseForm();
+      return;
+    }
+
+    const entry: BusinessPurchaseEntry = {
       id: uid(),
       itemDescription,
       costAmount,
-      date: nowIsoForDate(purDate, purTime || '12:00'),
-      notes: purNotes.trim() || undefined,
+      date,
+      notes,
       createdAt: new Date().toISOString(),
     };
     push({ ...workspace, purchases: [entry, ...workspace.purchases] });
-    setPurDesc(''); setPurCost(''); setPurNotes('');
-    setPurDate(getLocalDateKey()); setPurTime(getLocalTime24());
+    resetPurchaseForm();
+  }
+
+  function resetOwnerDrawForm() {
+    setDrawAmount(''); setDrawNote('');
+    setDrawDate(getLocalDateKey()); setDrawTime(getLocalTime24());
+    setDrawError(null);
+    setEditingDrawId(null);
+    setIsOwnerDrawOpen(false);
+  }
+
+  function beginEditOwnerDraw(entry: BusinessOwnerDrawEntry) {
+    setEditingDrawId(entry.id);
+    setDrawAmount(String(entry.amount));
+    const { date, time } = splitIsoToDateAndTime(entry.date);
+    setDrawDate(date);
+    setDrawTime(time);
+    setDrawNote(entry.note || '');
+    setDrawError(null);
+    setIsOwnerDrawOpen(true);
+  }
+
+  function deleteOwnerDraw(id: string) {
+    if (!window.confirm('Delete this owner draw? Business cash balance will be recalculated immediately.')) return;
+    push({ ...workspace, ownerDraws: workspace.ownerDraws.filter((d) => d.id !== id) });
+    if (editingDrawId === id) resetOwnerDrawForm();
   }
 
   function submitOwnerDraw(e: FormEvent) {
@@ -316,16 +486,33 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
     const amount = parseAmountInput(drawAmount);
     if (Number.isNaN(amount) || amount <= 0) { setDrawError('Enter a valid amount greater than 0.'); return; }
     if (!drawDate) { setDrawError('Date is required.'); return; }
-    const entry = {
+    const date = nowIsoForDate(drawDate, drawTime || '12:00');
+    const note = drawNote.trim() || undefined;
+
+    if (editingDrawId) {
+      if (!workspace.ownerDraws.some((d) => d.id === editingDrawId)) {
+        setDrawError('Owner draw entry not found.');
+        return;
+      }
+      push({
+        ...workspace,
+        ownerDraws: workspace.ownerDraws.map((d) =>
+          d.id === editingDrawId ? { ...d, amount, date, note } : d,
+        ),
+      });
+      resetOwnerDrawForm();
+      return;
+    }
+
+    const entry: BusinessOwnerDrawEntry = {
       id: uid(),
       amount,
-      date: nowIsoForDate(drawDate, drawTime || '12:00'),
-      note: drawNote.trim() || undefined,
+      date,
+      note,
       createdAt: new Date().toISOString(),
     };
     push({ ...workspace, ownerDraws: [entry, ...workspace.ownerDraws] });
-    setDrawAmount(''); setDrawNote(''); setDrawDate(getLocalDateKey()); setDrawTime(getLocalTime24());
-    setIsOwnerDrawOpen(false);
+    resetOwnerDrawForm();
   }
 
   const productMargin = monthlyProductMarginMetrics.itemMarginTotal;
@@ -339,21 +526,39 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
             <div className="inline-flex items-center gap-2 rounded-full border border-[#34D399]/25 bg-[#0D241F] px-3 py-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#6EE7B7]">
               <BriefcaseBusiness className="h-3.5 w-3.5" /> Business Mode
             </div>
-            <h2 className="mt-4 text-2xl font-bold tracking-tight text-white sm:text-3xl">
-              {username ? `${username}'s Business Dashboard` : 'Business Dashboard'}
-            </h2>
+            <div className="mt-4 flex flex-wrap items-center gap-2.5">
+              <Building2 className="h-6 w-6 text-[#34D399]" />
+              <h2 className="text-2xl font-bold tracking-tight text-white sm:text-3xl">
+                {workspace.profile.businessName || 'Business Dashboard'}
+              </h2>
+            </div>
+            <p className="mt-1 text-xs font-medium text-[#6EE7B7]">
+              Business Dashboard{username ? ` • ${username}` : ''}
+            </p>
             <p className="mt-2 max-w-3xl text-sm leading-relaxed text-[#9CA3AF]">
               Cash &amp; Net Profit = <span className="text-[#E5E7EB]">Sales Revenue − Raw Material / Import Purchases − Salaries Paid</span>.
               Item cost price is shown as informational margin only (never double-counted).
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => { setDrawError(null); setIsOwnerDrawOpen(true); }}
-            className="inline-flex items-center gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#2A1F0C] px-4 py-2.5 text-sm font-semibold text-[#FCD34D] transition hover:border-[#F59E0B]/60 cursor-pointer"
-          >
-            <Wallet className="h-4 w-4" /> Owner Draw
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#34D399]/30 bg-[#0D241F] px-3.5 py-2.5 text-xs font-semibold text-[#6EE7B7] transition hover:border-[#34D399]/60 cursor-pointer"
+                title="Edit business name and opening cash balance"
+              >
+                <Settings2 className="h-4 w-4" /> Business Profile
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => { setDrawError(null); setEditingDrawId(null); setIsOwnerDrawOpen(true); }}
+              className="inline-flex items-center gap-2 rounded-xl border border-[#F59E0B]/35 bg-[#2A1F0C] px-4 py-2.5 text-sm font-semibold text-[#FCD34D] transition hover:border-[#F59E0B]/60 cursor-pointer"
+            >
+              <Wallet className="h-4 w-4" /> Owner Draw
+            </button>
+          </div>
         </div>
 
         <div className="mt-5 flex flex-wrap items-end gap-3">
@@ -409,7 +614,12 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
         {tab === 'sales' ? (
           <div className="mt-5 grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)]">
             <form onSubmit={submitSale} className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#090A0F] p-4">
-              <h3 className="text-sm font-semibold text-white">Add Sale / Income</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">{editingSaleId ? 'Edit Sale / Income' : 'Add Sale / Income'}</h3>
+                {editingSaleId && (
+                  <button type="button" onClick={resetSaleForm} className="text-[11px] text-[#93C5FD] hover:text-white cursor-pointer">Cancel edit</button>
+                )}
+              </div>
               <Field label="Product / machine name *"><input value={saleProduct} onChange={(e) => setSaleProduct(e.target.value)} className={inputCls} placeholder="e.g. Wiper Blade" /></Field>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Sell price (₹) *"><input value={saleSell} onChange={(e) => setSaleSell(e.target.value)} className={inputCls} placeholder="1000000" inputMode="decimal" /></Field>
@@ -424,7 +634,9 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                 <p className="text-[11px] text-[#93C5FD]">Item margin (info): <span className="font-semibold">{formatINR((parseAmountInput(saleSell) || 0) - (parseAmountInput(saleCost) || 0))}</span> — not subtracted from cash/profit.</p>
               ) : null}
               {saleError && <p className="text-xs text-[#FB7185]">{saleError}</p>}
-              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] cursor-pointer"><Plus className="h-4 w-4" />Add Sale</button>
+              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D] cursor-pointer">
+                {editingSaleId ? <><Pencil className="h-4 w-4" />Save Sale Changes</> : <><Plus className="h-4 w-4" />Add Sale</>}
+              </button>
             </form>
 
             <div className="min-w-0">
@@ -439,9 +651,19 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                           <p className="text-sm font-medium text-white">{s.productName}</p>
                           <p className="mt-0.5 text-[11px] text-[#8A94A6]">{new Date(s.date).toLocaleString('en-IN')} {s.notes ? `• ${s.notes}` : ''}</p>
                         </div>
-                        <div className="text-right">
-                          <p className="text-sm font-semibold text-[#34D399]">+{formatINR(s.sellPrice)}</p>
-                          <p className="text-[11px] text-[#93C5FD]">Margin (info): {formatINR(margin)}</p>
+                        <div className="flex flex-col items-end gap-1.5">
+                          <div className="text-right">
+                            <p className="text-sm font-semibold text-[#34D399]">+{formatINR(s.sellPrice)}</p>
+                            <p className="text-[11px] text-[#93C5FD]">Margin (info): {formatINR(margin)}</p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button type="button" onClick={() => beginEditSale(s)} className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] px-2 py-1 text-[11px] font-medium text-[#CBD5E1] hover:bg-white/5 cursor-pointer">
+                              <Pencil className="h-3 w-3" /> Edit
+                            </button>
+                            <button type="button" onClick={() => deleteSale(s.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#F43F5E]/20 px-2 py-1 text-[11px] font-medium text-[#FDA4AF] hover:bg-[#2A1218] cursor-pointer">
+                              <Trash2 className="h-3 w-3" /> Delete
+                            </button>
+                          </div>
                         </div>
                       </div>
                       <p className="mt-2 text-[11px] text-[#6B7280]">Cost price (info only): {formatINR(s.costPrice)} • Not subtracted again from business cash/net profit.</p>
@@ -454,7 +676,12 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
         ) : tab === 'purchases' ? (
           <div className="mt-5 grid gap-6 lg:grid-cols-[380px_minmax(0,1fr)]">
             <form onSubmit={submitPurchase} className="space-y-3 rounded-2xl border border-white/[0.07] bg-[#090A0F] p-4">
-              <h3 className="text-sm font-semibold text-white">Add Raw Material / Import</h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="text-sm font-semibold text-white">{editingPurchaseId ? 'Edit Raw Material / Import' : 'Add Raw Material / Import'}</h3>
+                {editingPurchaseId && (
+                  <button type="button" onClick={resetPurchaseForm} className="text-[11px] text-[#93C5FD] hover:text-white cursor-pointer">Cancel edit</button>
+                )}
+              </div>
               <Field label="Item / material description *"><input value={purDesc} onChange={(e) => setPurDesc(e.target.value)} className={inputCls} placeholder="e.g. Rubber import batch" /></Field>
               <Field label="Cost amount (₹) *"><input value={purCost} onChange={(e) => setPurCost(e.target.value)} className={inputCls} placeholder="300000" inputMode="decimal" /></Field>
               <div className="grid grid-cols-2 gap-3">
@@ -463,7 +690,9 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
               </div>
               <Field label="Notes (optional)"><input value={purNotes} onChange={(e) => setPurNotes(e.target.value)} className={inputCls} placeholder="Supplier / note" /></Field>
               {purError && <p className="text-xs text-[#FB7185]">{purError}</p>}
-              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#DC2626] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#B91C1C] cursor-pointer"><Plus className="h-4 w-4" />Add Purchase</button>
+              <button type="submit" className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-[#DC2626] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#B91C1C] cursor-pointer">
+                {editingPurchaseId ? <><Pencil className="h-4 w-4" />Save Purchase Changes</> : <><Plus className="h-4 w-4" />Add Purchase</>}
+              </button>
             </form>
 
             <div className="min-w-0">
@@ -476,7 +705,17 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                         <p className="text-sm font-medium text-white">{p.itemDescription}</p>
                         <p className="mt-0.5 text-[11px] text-[#8A94A6]">{new Date(p.date).toLocaleString('en-IN')} {p.notes ? `• ${p.notes}` : ''}</p>
                       </div>
-                      <p className="text-sm font-semibold text-[#FB7185]">-{formatINR(p.costAmount)}</p>
+                      <div className="flex flex-col items-end gap-1.5">
+                        <p className="text-sm font-semibold text-[#FB7185]">-{formatINR(p.costAmount)}</p>
+                        <div className="flex items-center gap-1.5">
+                          <button type="button" onClick={() => beginEditPurchase(p)} className="inline-flex items-center gap-1 rounded-lg border border-white/[0.1] px-2 py-1 text-[11px] font-medium text-[#CBD5E1] hover:bg-white/5 cursor-pointer">
+                            <Pencil className="h-3 w-3" /> Edit
+                          </button>
+                          <button type="button" onClick={() => deletePurchase(p.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#F43F5E]/20 px-2 py-1 text-[11px] font-medium text-[#FDA4AF] hover:bg-[#2A1218] cursor-pointer">
+                            <Trash2 className="h-3 w-3" /> Delete
+                          </button>
+                        </div>
+                      </div>
                     </div>
                     <p className="mt-2 text-[11px] text-[#6B7280]">Reduces business cash and net profit immediately.</p>
                   </div>
@@ -503,6 +742,9 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                 <Field label="Phone number *"><input value={empPhone} onChange={(e) => setEmpPhone(e.target.value)} className={inputCls} placeholder="+91 98765 43210" /></Field>
                 <Field label="Salary (₹) *"><input value={empSalary} onChange={(e) => setEmpSalary(e.target.value)} className={inputCls} placeholder="50000" inputMode="decimal" /></Field>
               </div>
+              <Field label="Address *">
+                <textarea value={empAddress} onChange={(e) => setEmpAddress(e.target.value)} rows={2} className={inputCls} placeholder="Flat / street, city, state, PIN code" />
+              </Field>
               <div className="rounded-xl border border-[#3B82F6]/15 bg-[#0F1726] px-3 py-2 text-[11px] leading-relaxed text-[#9CA3AF]">
                 <span className="font-medium text-[#BFDBFE]">Tenure (derived from join date): </span>
                 <span className="text-white">{empJoinDate ? calculateTenureLabel(empJoinDate, today) : '—'}</span>
@@ -539,6 +781,7 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                     const existingSlip = getSalarySlipForMonth(workspace, emp.id, slipMonth);
                     const slips = getEmployeeSalarySlips(workspace, emp.id);
                     const tenure = calculateTenureLabel(emp.join_date, today);
+                    const hasAddress = !!emp.address?.trim();
                     return (
                       <div key={emp.id} className="rounded-2xl border border-white/[0.08] bg-[#0D1018] p-4">
                         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -564,6 +807,38 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                           <div className="rounded-lg border border-white/[0.06] bg-[#090A0F] px-2.5 py-2"><span className="block text-[#6B7280]">Employee ID</span><span className="text-[#D1D5DB] truncate block" title={emp.id}>{emp.id.slice(0, 8)}…</span></div>
                         </div>
 
+                        <div className={`mt-2 rounded-lg border px-2.5 py-2 text-[11px] ${hasAddress ? 'border-white/[0.06] bg-[#090A0F] text-[#D1D5DB]' : 'border-[#F59E0B]/30 bg-[#211A0D] text-[#FCD34D]'}`}>
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <MapPin className="h-3 w-3" /> Address
+                          </div>
+                          <p className="mt-0.5">{hasAddress ? emp.address : 'Missing — required before generating a new salary slip'}</p>
+                        </div>
+
+                        {!hasAddress && (
+                          <div className="mt-3 rounded-xl border border-[#F59E0B]/30 bg-[#211A0D] p-3">
+                            <p className="text-xs font-semibold text-[#FCD34D]">Complete address for {emp.employee_name}</p>
+                            <p className="mt-0.5 text-[11px] text-[#BDAE8A]">
+                              Employee address is required before generating a new salary slip. Previously generated slips remain unchanged.
+                            </p>
+                            <div className="mt-2 flex flex-wrap gap-2">
+                              <input
+                                type="text"
+                                value={addressDrafts[emp.id] ?? ''}
+                                onChange={(e) => setAddressDrafts((prev) => ({ ...prev, [emp.id]: e.target.value }))}
+                                placeholder="Full residential address"
+                                className="min-w-[220px] flex-1 rounded-lg border border-white/[0.1] bg-[#090A0F] px-3 py-2 text-xs text-white placeholder:text-[#6B7280] outline-none focus:border-[#F59E0B]/60"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => saveEmployeeAddress(emp.id)}
+                                className="rounded-lg bg-[#D97706] px-3 py-2 text-xs font-semibold text-white hover:bg-[#B45309] cursor-pointer"
+                              >
+                                Save Address
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
                         <div className="mt-3 flex flex-wrap items-end gap-2 border-t border-white/[0.06] pt-3">
                           <label className="block">
                             <span className="mb-1 block text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8A94A6]">Salary Slip Month</span>
@@ -580,7 +855,16 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                               </button>
                             </>
                           ) : (
-                            <button type="button" onClick={() => handleGenerateSlip(emp)} className="inline-flex items-center gap-2 rounded-lg bg-[#059669] px-3 py-2 text-xs font-semibold text-white hover:bg-[#047857] cursor-pointer">
+                            <button
+                              type="button"
+                              onClick={() => handleGenerateSlip(emp)}
+                              title={hasAddress ? undefined : 'Complete the employee address first'}
+                              className={`inline-flex items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold ${
+                                hasAddress
+                                  ? 'bg-[#059669] text-white hover:bg-[#047857] cursor-pointer'
+                                  : 'cursor-not-allowed bg-[#1F2937] text-[#6B7280]'
+                              }`}
+                            >
                               <FileText className="h-3.5 w-3.5" /> Generate Slip & Deduct Salary
                             </button>
                           )}
@@ -618,8 +902,9 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
               <div className="rounded-xl border border-white/[0.07] bg-[#090A0F] p-3 text-[11px] leading-relaxed text-[#8A94A6]">
                 <p className="font-medium text-[#CBD5E1]">Payroll rules enforced</p>
                 <ul className="mt-1.5 list-disc space-y-1 pl-4">
+                  <li>Employee address is required before generating a new salary slip.</li>
                   <li>Maximum 1 salary slip per employee per month.</li>
-                  <li>Once generated, a slip is immutable (no edit/overwrite). Existing slips can always be re-downloaded.</li>
+                  <li>Once generated, a slip is immutable (no edit, replacement, or overwrite). Existing slips can always be re-downloaded.</li>
                   <li>Generating a slip immediately deducts that salary amount from business cash and YTD/monthly net profit (via the Salaries Paid ledger).</li>
                 </ul>
               </div>
@@ -643,9 +928,19 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                 <p className="text-sm font-medium text-[#FDE68A]">Owner Draw</p>
                 <p className="mt-0.5 text-[11px] text-[#BDAE8A]">{new Date(d.date).toLocaleString('en-IN')} {d.note ? `• ${d.note}` : ''}</p>
               </div>
-              <div className="text-right">
-                <p className="text-sm font-semibold text-[#FBBF24]">-{formatINR(d.amount)}</p>
-                <p className="text-[11px] text-[#8A94A6]">Cash only</p>
+              <div className="flex flex-col items-end gap-1.5">
+                <div className="text-right">
+                  <p className="text-sm font-semibold text-[#FBBF24]">-{formatINR(d.amount)}</p>
+                  <p className="text-[11px] text-[#8A94A6]">Cash only</p>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button type="button" onClick={() => beginEditOwnerDraw(d)} className="inline-flex items-center gap-1 rounded-lg border border-[#F59E0B]/25 px-2 py-1 text-[11px] font-medium text-[#FDE68A] hover:bg-[#2A1F0C] cursor-pointer">
+                    <Pencil className="h-3 w-3" /> Edit
+                  </button>
+                  <button type="button" onClick={() => deleteOwnerDraw(d.id)} className="inline-flex items-center gap-1 rounded-lg border border-[#F43F5E]/20 px-2 py-1 text-[11px] font-medium text-[#FDA4AF] hover:bg-[#2A1218] cursor-pointer">
+                    <Trash2 className="h-3 w-3" /> Delete
+                  </button>
+                </div>
               </div>
             </div>
           ))}
@@ -660,9 +955,15 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
                 <h3 className="text-lg font-semibold text-white">Record Owner Draw</h3>
                 <p className="mt-1 text-xs leading-relaxed text-[#9CA3AF]">Deducts from business cash/balance but does <span className="text-[#FCD34D]">not</span> reduce net profit.</p>
               </div>
-              <button type="button" onClick={() => setIsOwnerDrawOpen(false)} className="rounded-lg px-2 py-1 text-sm text-[#9CA3AF] hover:bg-white/5 hover:text-white cursor-pointer">Close</button>
+              <button type="button" onClick={resetOwnerDrawForm} className="rounded-lg px-2 py-1 text-sm text-[#9CA3AF] hover:bg-white/5 hover:text-white cursor-pointer">Close</button>
             </div>
             <form onSubmit={submitOwnerDraw} className="mt-4 space-y-3">
+              {editingDrawId && (
+                <div className="flex items-center justify-between rounded-lg border border-[#F59E0B]/25 bg-[#211A0D] px-3 py-2 text-[11px] text-[#FCD34D]">
+                  <span>Editing existing owner draw</span>
+                  <button type="button" onClick={resetOwnerDrawForm} className="font-semibold text-[#93C5FD] hover:text-white cursor-pointer">Cancel edit</button>
+                </div>
+              )}
               <Field label="Amount (₹) *"><input value={drawAmount} onChange={(e) => setDrawAmount(e.target.value)} className={inputCls} placeholder="50000" inputMode="decimal" /></Field>
               <div className="grid grid-cols-2 gap-3">
                 <Field label="Date *"><input type="date" value={drawDate} onChange={(e) => setDrawDate(e.target.value)} className={inputCls} /></Field>
@@ -671,8 +972,10 @@ export function BusinessDashboard({ username, workspace, onChange, onDirtyChange
               <Field label="Note (optional)"><input value={drawNote} onChange={(e) => setDrawNote(e.target.value)} className={inputCls} placeholder="Personal withdrawal note" /></Field>
               {drawError && <p className="text-xs text-[#FB7185]">{drawError}</p>}
               <div className="flex items-center justify-end gap-2 pt-1">
-                <button type="button" onClick={() => setIsOwnerDrawOpen(false)} className="rounded-xl px-4 py-2 text-sm font-medium text-[#9CA3AF] hover:bg-white/5 hover:text-white cursor-pointer">Cancel</button>
-                <button type="submit" className="rounded-xl bg-[#D97706] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B45309] cursor-pointer">Save Owner Draw</button>
+                <button type="button" onClick={resetOwnerDrawForm} className="rounded-xl px-4 py-2 text-sm font-medium text-[#9CA3AF] hover:bg-white/5 hover:text-white cursor-pointer">Cancel</button>
+                <button type="submit" className="rounded-xl bg-[#D97706] px-4 py-2 text-sm font-semibold text-white hover:bg-[#B45309] cursor-pointer">
+                  {editingDrawId ? 'Save Changes' : 'Save Owner Draw'}
+                </button>
               </div>
             </form>
           </div>

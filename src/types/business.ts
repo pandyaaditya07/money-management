@@ -60,6 +60,8 @@ export interface BusinessEmployee {
   join_date: string;
   email_ID: string;
   phone_number: string;
+  /** Residential address (required before generating a new salary slip). */
+  address: string;
   /** Monthly salary amount (₹). */
   salary: number;
   createdAt: string;
@@ -96,8 +98,12 @@ export interface BusinessSalarySlip {
     join_date: string;
     email_ID: string;
     phone_number: string;
+    /** Captured on new slips; legacy slips may not have one. */
+    address?: string;
     salary: number;
   };
+  /** Business name at generation time; PDF falls back to the current profile name. */
+  businessNameSnapshot?: string;
   /** Explicit immutability marker. */
   immutable: true;
 }

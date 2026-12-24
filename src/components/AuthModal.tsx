@@ -1,7 +1,9 @@
 import { AlertCircle, Briefcase, Building2, CheckCircle2, Eye, EyeOff, Lock, Mail, User, X } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { isSupabaseConfigured, supabase } from '../lib/supabase.ts';
-import type { Profession } from '../types/business.ts';
+import { createDefaultBusinessWorkspaceState, DEFAULT_BUSINESS_PROFILE, type Profession } from '../types/business.ts';
+import { parseAmountInput } from '../utils/budgetEngine.ts';
+import { saveLocalBusinessWorkspace, savePendingBusinessProfile } from '../utils/businessStore.ts';
 
 type AuthTab = 'signin' | 'register';
 
@@ -27,6 +29,8 @@ export function AuthModal({
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [profession, setProfession] = useState<Profession | null>(null);
+  const [businessName, setBusinessName] = useState('');
+  const [openingCashBalance, setOpeningCashBalance] = useState('0');
 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -68,6 +72,9 @@ export function AuthModal({
     }
     if (tab === 'register' && !profession) {
       missing.push('Profession');
+    }
+    if (tab === 'register' && profession === 'business' && !businessName.trim()) {
+      missing.push('Business Name');
     }
     if (!email.trim()) {
       missing.push('Email-ID');
@@ -182,10 +189,34 @@ export function AuthModal({
       return;
     }
 
+    const trimmedBusinessName = businessName.trim();
+    if (profession === 'business' && !trimmedBusinessName) {
+      setErrorMsg('Business Name is required for Business accounts.');
+      return;
+    }
+    const parsedOpeningCash =
+      openingCashBalance.trim() === '' ? 0 : parseAmountInput(openingCashBalance);
+    if (
+      profession === 'business' &&
+      (Number.isNaN(parsedOpeningCash) || parsedOpeningCash < 0)
+    ) {
+      setErrorMsg('Opening cash balance must be a valid non-negative amount.');
+      return;
+    }
+
     if (password.length < 8) {
       setErrorMsg('Password must be at least 8 characters long.');
       return;
     }
+
+    const initialBusinessWorkspace = {
+      ...createDefaultBusinessWorkspaceState(),
+      profile: {
+        ...DEFAULT_BUSINESS_PROFILE,
+        businessName: trimmedBusinessName,
+        openingCashBalance: profession === 'business' ? parsedOpeningCash : 0,
+      },
+    };
 
     setIsSubmitting(true);
     try {
@@ -196,6 +227,9 @@ export function AuthModal({
           data: {
             username: trimmedUsername,
             profession,
+            ...(profession === 'business'
+              ? { business_workspace: initialBusinessWorkspace }
+              : {}),
           },
           emailRedirectTo: window.location.origin,
         },
@@ -227,6 +261,9 @@ export function AuthModal({
             `money_management_profession_v1:${data.session.user.id}`,
             profession,
           );
+          if (profession === 'business') {
+            saveLocalBusinessWorkspace(data.session.user.id, initialBusinessWorkspace);
+          }
         } catch {
           // Ignore local cache failures.
         }
@@ -244,6 +281,12 @@ export function AuthModal({
         );
       } catch {
         // Ignore local cache failures.
+      }
+      if (profession === 'business') {
+        savePendingBusinessProfile(trimmedEmail, {
+          businessName: trimmedBusinessName,
+          openingCashBalance: parsedOpeningCash,
+        });
       }
       setPendingVerificationEmail(trimmedEmail);
       setPassword('');
@@ -506,6 +549,44 @@ export function AuthModal({
                 </div>
                 <p className="mt-1.5 text-[11px] text-[#6B7280]">
                   Choose one. You can switch later from the header.
+                </p>
+              </div>
+            )}
+
+            {activeTab === 'register' && profession === 'business' && (
+              <div className="space-y-3 rounded-2xl border border-[#34D399]/20 bg-[#0B1714] p-3.5">
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                    Business Name <span className="text-[#FB7185]">*</span>
+                  </span>
+                  <input
+                    id="auth-business-name"
+                    type="text"
+                    autoComplete="organization"
+                    value={businessName}
+                    onChange={(e) => setBusinessName(e.target.value)}
+                    placeholder="e.g. Sharma Auto Parts"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+                    required
+                  />
+                </label>
+                <label className="block">
+                  <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                    Opening Cash Balance (₹)
+                  </span>
+                  <input
+                    id="auth-opening-cash"
+                    type="text"
+                    inputMode="decimal"
+                    value={openingCashBalance}
+                    onChange={(e) => setOpeningCashBalance(e.target.value)}
+                    placeholder="0"
+                    className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+                  />
+                </label>
+                <p className="text-[11px] leading-relaxed text-[#8A94A6]">
+                  Cash-only starting balance (defaults to ₹0). It adds to Business Cash / Balance
+                  and <span className="text-[#E5E7EB]">never affects net profit</span>.
                 </p>
               </div>
             )}

@@ -120,8 +120,10 @@ export function generateMonthlySalarySlip(
       join_date: employee.join_date,
       email_ID: employee.email_ID,
       phone_number: employee.phone_number,
+      address: employee.address?.trim() || '',
       salary: amount,
     },
+    businessNameSnapshot: state.profile.businessName.trim() || undefined,
     immutable: true,
   };
 
@@ -164,46 +166,77 @@ export function downloadSalarySlipPdf(slip: BusinessSalarySlip, businessName?: s
   const doc = new jsPDF({ unit: 'pt', format: 'a4' });
   const font = registerReportFont(doc);
   const pageWidth = doc.internal.pageSize.getWidth();
-  const margin = 40;
-  let y = 44;
-
+  const pageHeight = doc.internal.pageSize.getHeight();
+  const margin = 42;
+  const contentWidth = pageWidth - margin * 2;
   const emp = slip.employeeSnapshot;
+  // Prefer the current profile name; fall back to the name captured when the slip was generated.
+  const resolvedBusinessName =
+    businessName?.trim() || slip.businessNameSnapshot?.trim() || '—';
+
+  // Formal payslip header band
+  doc.setFillColor(17, 24, 39);
+  doc.rect(0, 0, pageWidth, 116, 'F');
+  doc.setFillColor(16, 185, 129);
+  doc.rect(0, 116, pageWidth, 4, 'F');
 
   doc.setFont(font, 'bold');
-  doc.setFontSize(18);
-  doc.setTextColor(17, 24, 39);
-  doc.text('Salary Slip', margin, y);
-  y += 20;
+  doc.setFontSize(17);
+  doc.setTextColor(255, 255, 255);
+  const nameLines = doc.splitTextToSize(resolvedBusinessName, contentWidth - 170) as string[];
+  doc.text(nameLines, margin, 42);
+
+  const afterNameY = 42 + (nameLines.length - 1) * 21;
+  doc.setFont(font, 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(110, 231, 183);
+  doc.text('SALARY SLIP / PAYSLIP', margin, afterNameY + 20);
+  doc.setFont(font, 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(203, 213, 225);
+  doc.text('Statement of Pay • Immutable Record', margin, afterNameY + 36);
 
   doc.setFont(font, 'normal');
-  doc.setFontSize(11);
-  doc.setTextColor(75, 85, 99);
-  doc.text(slip.monthLabel, margin, y);
-  y += 18;
-
-  doc.setFontSize(9);
-  const meta = [
-    `Business: ${businessName?.trim() || '—'}`,
-    `Generated on: ${new Date(slip.generatedAt).toLocaleString('en-IN')}`,
-    `Slip ID: ${slip.id}`,
-    'Status: Immutable (final)',
-  ];
-  for (const line of meta) {
-    doc.text(line, margin, y);
-    y += 13;
-  }
-
-  y += 6;
-  doc.setDrawColor(229, 231, 235);
-  doc.line(margin, y, pageWidth - margin, y);
-  y += 16;
-
+  doc.setFontSize(8);
+  doc.setTextColor(156, 163, 175);
+  doc.text('PAY PERIOD', pageWidth - margin, 42, { align: 'right' });
   doc.setFont(font, 'bold');
   doc.setFontSize(12);
-  doc.setTextColor(17, 24, 39);
-  doc.text('Employee Details', margin, y);
-  y += 10;
+  doc.setTextColor(255, 255, 255);
+  doc.text(slip.monthLabel, pageWidth - margin, 58, { align: 'right' });
+  doc.setFont(font, 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(156, 163, 175);
+  doc.text(`Slip ID: ${slip.id.slice(0, 18)}`, pageWidth - margin, 78, { align: 'right' });
+  doc.text(`Generated: ${new Date(slip.generatedAt).toLocaleDateString('en-IN')}`, pageWidth - margin, 92, { align: 'right' });
 
+  let y = 138;
+
+  // Document meta strip
+  doc.setFillColor(249, 250, 251);
+  doc.setDrawColor(229, 231, 235);
+  doc.roundedRect(margin, y, contentWidth, 44, 6, 6, 'FD');
+  doc.setFont(font, 'normal');
+  doc.setFontSize(9);
+  doc.setTextColor(75, 85, 99);
+  doc.text(`Business: ${resolvedBusinessName}`, margin + 12, y + 17);
+  doc.text(`Generated on: ${new Date(slip.generatedAt).toLocaleString('en-IN')}`, margin + 12, y + 33);
+  doc.setFont(font, 'bold');
+  doc.setTextColor(5, 150, 105);
+  doc.text('STATUS: FINAL / IMMUTABLE', pageWidth - margin - 12, y + 26, { align: 'right' });
+  y += 62;
+
+  function sectionTitle(title: string) {
+    doc.setFillColor(16, 185, 129);
+    doc.rect(margin, y - 10, 3, 14, 'F');
+    doc.setFont(font, 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(17, 24, 39);
+    doc.text(title, margin + 11, y);
+    y += 14;
+  }
+
+  sectionTitle('Employee Details');
   const tenure = calculateTenureLabel(emp.join_date, new Date(slip.generatedAt));
 
   autoTable(doc, {
@@ -212,56 +245,88 @@ export function downloadSalarySlipPdf(slip: BusinessSalarySlip, businessName?: s
     theme: 'grid',
     styles: { font, fontSize: 9, cellPadding: 6, textColor: [31, 41, 55], lineColor: [229, 231, 235] },
     headStyles: { fillColor: [243, 244, 246], textColor: [55, 65, 81], fontStyle: 'bold' },
-    head: [['Field', 'Value']],
+    head: [['Field', 'Details']],
     body: [
       ['Employee Name', emp.employee_name],
+      ['Employee Address', emp.address?.trim() || '—'],
       ['Date of Birth', emp.date_of_birth || '—'],
       ['Join Date', emp.join_date || '—'],
       ['Years of Tenure (as of slip generation)', tenure],
       ['Email ID', emp.email_ID || '—'],
       ['Phone Number', emp.phone_number || '—'],
     ],
-    columnStyles: { 0: { cellWidth: 220, fontStyle: 'bold' } },
+    columnStyles: { 0: { cellWidth: 190, fontStyle: 'bold' } },
   });
 
   // @ts-expect-error jspdf-autotable extends doc
-  y = (doc.lastAutoTable?.finalY ?? y) + 20;
+  y = (doc.lastAutoTable?.finalY ?? y) + 24;
 
-  doc.setFont(font, 'bold');
-  doc.setFontSize(12);
-  doc.setTextColor(17, 24, 39);
-  doc.text('Salary Payment', margin, y);
-  y += 10;
-
+  sectionTitle('Earnings & Deductions');
   autoTable(doc, {
     startY: y,
     margin: { left: margin, right: margin },
     theme: 'grid',
     styles: { font, fontSize: 9, cellPadding: 6, textColor: [31, 41, 55], lineColor: [229, 231, 235] },
-    headStyles: { fillColor: [243, 244, 246], textColor: [55, 65, 81], fontStyle: 'bold' },
-    head: [['Description', 'Amount']],
+    headStyles: { fillColor: [17, 24, 39], textColor: [255, 255, 255], fontStyle: 'bold' },
+    head: [['Particulars', 'Earnings', 'Deductions']],
     body: [
-      [`Monthly Salary (${slip.monthLabel})`, formatINR(slip.amount)],
-      ['Net Salary Payable', formatINR(slip.amount)],
+      [`Monthly Salary (${slip.monthLabel})`, formatINR(slip.amount), formatINR(0)],
+      ['Total', formatINR(slip.amount), formatINR(0)],
     ],
-    columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+    columnStyles: {
+      0: { cellWidth: 250 },
+      1: { halign: 'right' },
+      2: { halign: 'right' },
+    },
+    didParseCell: (data) => {
+      if (data.section === 'body' && data.row.index === 1) {
+        data.cell.styles.fontStyle = 'bold';
+        data.cell.styles.fillColor = [249, 250, 251];
+      }
+    },
   });
 
   // @ts-expect-error jspdf-autotable extends doc
   y = (doc.lastAutoTable?.finalY ?? y) + 18;
 
+  // Net pay callout
+  doc.setFillColor(236, 253, 245);
+  doc.setDrawColor(16, 185, 129);
+  doc.setLineWidth(1);
+  doc.roundedRect(margin, y, contentWidth, 56, 8, 8, 'FD');
+  doc.setFont(font, 'bold');
+  doc.setFontSize(11);
+  doc.setTextColor(6, 95, 70);
+  doc.text('NET PAY PAYABLE', margin + 14, y + 23);
+  doc.setFont(font, 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(75, 85, 99);
+  doc.text(`Pay period: ${slip.monthLabel} • Amount in INR (₹)`, margin + 14, y + 41);
+  doc.setFont(font, 'bold');
+  doc.setFontSize(18);
+  doc.setTextColor(6, 95, 70);
+  doc.text(formatINR(slip.amount), pageWidth - margin - 14, y + 35, { align: 'right' });
+  y += 74;
+
+  // Footer note
+  doc.setDrawColor(229, 231, 235);
+  doc.setLineWidth(0.7);
+  doc.line(margin, y, pageWidth - margin, y);
+  y += 16;
+
   doc.setFont(font, 'normal');
   doc.setFontSize(8);
   doc.setTextColor(107, 114, 128);
   const footer = [
-    'This salary slip is immutable and was generated once for the selected employee and month.',
-    'Salary amount was deducted from business cash and net profit at generation time.',
-    'Amounts shown in INR (₹) with Indian number formatting.',
+    'This salary slip is an immutable final record, generated once for the selected employee and pay period. Existing slips are never modified or deleted.',
+    'The salary amount was deducted from business cash and net profit at generation time via the Salaries Paid ledger.',
+    'All amounts are shown in INR (₹) using Indian number formatting. This is a computer-generated payslip.',
   ];
   for (const line of footer) {
-    const wrapped = doc.splitTextToSize(line, pageWidth - margin * 2) as string[];
+    const wrapped = doc.splitTextToSize(line, contentWidth) as string[];
+    if (y + wrapped.length * 10 > pageHeight - 36) break;
     doc.text(wrapped, margin, y);
-    y += wrapped.length * 10 + 2;
+    y += wrapped.length * 10 + 3;
   }
 
   const fileName = `Salary-Slip-${safeFilePart(emp.employee_name)}-${safeFilePart(slip.monthLabel)}.pdf`;

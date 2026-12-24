@@ -1,10 +1,16 @@
 import { Briefcase, Building2, Loader2 } from 'lucide-react';
 import { useState } from 'react';
 import type { Profession } from '../types/business.ts';
+import { parseAmountInput } from '../utils/budgetEngine.ts';
+
+export interface BusinessOnboardingDetails {
+  businessName: string;
+  openingCashBalance: number;
+}
 
 interface ProfessionOnboardingModalProps {
   isSaving: boolean;
-  onChoose: (profession: Profession) => Promise<void> | void;
+  onChoose: (profession: Profession, businessDetails?: BusinessOnboardingDetails) => Promise<void> | void;
 }
 
 export function ProfessionOnboardingModal({
@@ -12,10 +18,30 @@ export function ProfessionOnboardingModal({
   onChoose,
 }: ProfessionOnboardingModalProps) {
   const [selected, setSelected] = useState<Profession | null>(null);
+  const [businessName, setBusinessName] = useState('');
+  const [openingCashBalance, setOpeningCashBalance] = useState('0');
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   async function handleContinue() {
     if (!selected || isSaving) return;
-    await onChoose(selected);
+    setErrorMsg(null);
+
+    if (selected === 'business') {
+      const trimmedName = businessName.trim();
+      if (!trimmedName) {
+        setErrorMsg('Business name is required. Please enter your business name.');
+        return;
+      }
+      const parsedCash = openingCashBalance.trim() === '' ? 0 : parseAmountInput(openingCashBalance);
+      if (Number.isNaN(parsedCash) || parsedCash < 0) {
+        setErrorMsg('Opening cash balance must be a valid non-negative amount.');
+        return;
+      }
+      await onChoose('business', { businessName: trimmedName, openingCashBalance: parsedCash });
+      return;
+    }
+
+    await onChoose('job');
   }
 
   return (
@@ -40,7 +66,7 @@ export function ProfessionOnboardingModal({
         <div className="mt-6 grid gap-3 sm:grid-cols-2">
           <button
             type="button"
-            onClick={() => setSelected('job')}
+            onClick={() => { setSelected('job'); setErrorMsg(null); }}
             disabled={isSaving}
             aria-pressed={selected === 'job'}
             className={`rounded-2xl border p-4 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-70 ${
@@ -60,7 +86,7 @@ export function ProfessionOnboardingModal({
 
           <button
             type="button"
-            onClick={() => setSelected('business')}
+            onClick={() => { setSelected('business'); setErrorMsg(null); }}
             disabled={isSaving}
             aria-pressed={selected === 'business'}
             className={`rounded-2xl border p-4 text-left transition cursor-pointer disabled:cursor-not-allowed disabled:opacity-70 ${
@@ -74,10 +100,52 @@ export function ProfessionOnboardingModal({
               <span className="text-sm font-semibold text-white">Business</span>
             </div>
             <p className="mt-2 text-xs leading-relaxed text-[#9CA3AF]">
-              A separate business workspace (Phase 2 will add business workflows).
+              Sales, raw material purchases, payroll, owner draws, and business reports.
             </p>
           </button>
         </div>
+
+        {selected === 'business' && (
+          <div className="mt-5 space-y-3 rounded-2xl border border-[#34D399]/20 bg-[#0B1714] p-4">
+            <p className="text-xs font-semibold text-[#A7F3D0]">Business Setup</p>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                Business Name <span className="text-[#FB7185]">*</span>
+              </span>
+              <input
+                type="text"
+                value={businessName}
+                onChange={(e) => setBusinessName(e.target.value)}
+                placeholder="e.g. Sharma Auto Parts"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+                required
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1.5 block text-xs font-medium text-[#9CA3AF]">
+                Opening Cash Balance (₹)
+              </span>
+              <input
+                type="text"
+                inputMode="decimal"
+                value={openingCashBalance}
+                onChange={(e) => setOpeningCashBalance(e.target.value)}
+                placeholder="0"
+                className="w-full rounded-xl border border-white/[0.1] bg-[#090A0F] px-3.5 py-2.5 text-sm text-white placeholder:text-[#4B5563] outline-none focus:border-[#34D399]/60"
+              />
+            </label>
+            <p className="text-[11px] leading-relaxed text-[#8A94A6]">
+              Cash-only starting balance (defaults to ₹0). It adds to your Business Cash / Balance
+              and <span className="text-[#E5E7EB]">never affects net profit</span>.
+            </p>
+          </div>
+        )}
+
+        {errorMsg && (
+          <p role="alert" className="mt-3 text-xs font-medium text-[#FB7185]">
+            {errorMsg}
+          </p>
+        )}
 
         <div className="mt-6 flex items-center justify-end">
           <button
