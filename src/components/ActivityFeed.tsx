@@ -102,6 +102,7 @@ export function ActivityFeed({
   onClearAllData,
   onBlockedFutureDate,
   onValidationError,
+  onEditingChange,
 }: ActivityFeedProps) {
   const now = useNow();
   const todayKey = getLocalDateKey(now);

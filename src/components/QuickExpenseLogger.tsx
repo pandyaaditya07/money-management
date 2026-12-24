@@ -23,6 +23,7 @@ interface QuickExpenseLoggerProps {
   onBlockedFutureDate: () => void;
   onEntryLogged: (message: string) => void;
   onValidationError: (message: string) => void;
+  onDirtyChange?: (dirty: boolean) => void;
 }
 
 const BUCKET_OPTIONS: readonly {

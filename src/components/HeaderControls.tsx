@@ -82,17 +82,21 @@ export function HeaderControls({
   useEffect(() => {
     if (!isRuleOpen) return;
 
+    function closeRuleEditor() {
+      setIsRuleOpen(false);
+      onSplitRuleEditorOpenChange?.(false);
+      setDraftRule(splitRule);
+    }
+
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
-        setRuleOpen(false);
-        setDraftRule(splitRule);
+        closeRuleEditor();
       }
     }
 
     function handlePointerDown(event: MouseEvent) {
       if (rulePopoverRef.current && !rulePopoverRef.current.contains(event.target as Node)) {
-        setRuleOpen(false);
-        setDraftRule(splitRule);
+        closeRuleEditor();
       }
     }
 
@@ -102,7 +106,7 @@ export function HeaderControls({
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('mousedown', handlePointerDown);
     };
-  }, [isRuleOpen, splitRule]);
+  }, [isRuleOpen, splitRule, onSplitRuleEditorOpenChange]);
 
   function commitIncomeEdit() {
     const parsed = Number(incomeDraft.replace(/[^0-9.]/g, ''));

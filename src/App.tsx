@@ -6,7 +6,7 @@ import { AnalyticsView } from './components/AnalyticsView.tsx';
 import { AuthModal } from './components/AuthModal.tsx';
 import { AvailableBalanceCard } from './components/AvailableBalanceCard.tsx';
 import { BucketSummaryGrid } from './components/BucketSummaryGrid.tsx';
-import { BusinessModeShell } from './components/BusinessModeShell.tsx';
+import { BusinessDashboard } from './components/BusinessDashboard.tsx';
 import { AppToast, type AppToastNotice } from './components/FutureDateToast.tsx';
 import { HeaderControls, type AppTab } from './components/HeaderControls.tsx';
 import { MonthCalendarPanel } from './components/MonthCalendarPanel.tsx';
@@ -42,7 +42,7 @@ import {
   readPendingProfession,
   resolveUserProfession,
 } from './utils/profession.ts';
-import { loadBusinessWorkspace } from './utils/businessStore.ts';
+import { loadBusinessWorkspace, persistBusinessWorkspace } from './utils/businessStore.ts';
 import {
   calculateAllBucketSummaries,
   calculateAvailableBalance,
@@ -110,10 +110,11 @@ export function App() {
   const [isEditingIncome, setIsEditingIncome] = useState(false);
   const [rolloverPromptMonth, setRolloverPromptMonth] = useState<string | null>(null);
 
-  // Unsaved-change tracking for safe mode switching (Phase 1 requirement).
+  // Unsaved-change tracking for safe mode switching (Phase 1/2 requirement).
   const [isQuickLoggerDirty, setIsQuickLoggerDirty] = useState(false);
   const [isActivityEditing, setIsActivityEditing] = useState(false);
   const [isSplitRuleEditorOpen, setIsSplitRuleEditorOpen] = useState(false);
+  const [isBusinessDirty, setIsBusinessDirty] = useState(false);
 
   const [isSyncingCloud, setIsSyncingCloud] = useState(false);
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -274,6 +275,7 @@ export function App() {
         setIsQuickLoggerDirty(false);
         setIsActivityEditing(false);
         setIsSplitRuleEditorOpen(false);
+        setIsBusinessDirty(false);
         promptedIncomeMonthsRef.current.clear();
         setSelectedMonth(currentMonth);
         setSelectedDate(null);
@@ -615,6 +617,20 @@ export function App() {
     }
   }
 
+  function handleBusinessWorkspaceChange(next: BusinessWorkspaceState) {
+    setBusinessWorkspace(next);
+    if (!authUser) return;
+    // Local save is immediate; cloud sync best-effort (metadata) without blocking UI.
+    void (async () => {
+      try {
+        await persistBusinessWorkspace(authUser.id, next);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Failed to sync business workspace.';
+        setSyncError(`Cloud sync error: ${message}`);
+      }
+    })();
+  }
+
   async function handleSignOut() {
     const currentMonth = getMonthYearKey();
     activeUserIdRef.current = null;
@@ -630,6 +646,7 @@ export function App() {
     setIsQuickLoggerDirty(false);
     setIsActivityEditing(false);
     setIsSplitRuleEditorOpen(false);
+    setIsBusinessDirty(false);
     promptedIncomeMonthsRef.current.clear();
     setSelectedMonth(currentMonth);
     setSelectedDate(null);
@@ -644,7 +661,7 @@ export function App() {
   }
 
   function hasUnsavedJobChanges(): boolean {
-    return isEditingIncome || isQuickLoggerDirty || isActivityEditing || isSplitRuleEditorOpen;
+    return isEditingIncome || isQuickLoggerDirty || isActivityEditing || isSplitRuleEditorOpen || isBusinessDirty;
   }
 
   async function handleProfessionChoice(next: Profession) {
@@ -684,6 +701,7 @@ export function App() {
     setIsSplitRuleEditorOpen(false);
     setIsQuickLoggerDirty(false);
     setIsActivityEditing(false);
+    setIsBusinessDirty(false);
     setIsAuthModalOpen(false);
     setIsReportModalOpen(false);
     setRolloverPromptMonth(null);
@@ -817,7 +835,12 @@ export function App() {
               </div>
             </div>
           ) : (
-            <BusinessModeShell username={displayUsername} workspace={businessWorkspace} />
+            <BusinessDashboard
+              username={displayUsername}
+              workspace={businessWorkspace}
+              onChange={handleBusinessWorkspaceChange}
+              onDirtyChange={setIsBusinessDirty}
+            />
           )
         ) : activeTab === 'dashboard' ? (
           <>

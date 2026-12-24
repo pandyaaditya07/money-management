@@ -1,4 +1,9 @@
-import type { BusinessWorkspaceState } from '../types/business.ts';
+import type {
+  BusinessOwnerDrawEntry,
+  BusinessPurchaseEntry,
+  BusinessSaleEntry,
+  BusinessWorkspaceState,
+} from '../types/business.ts';
 import { createDefaultBusinessWorkspaceState } from '../types/business.ts';
 import { isSupabaseConfigured, supabase } from '../lib/supabase.ts';
 
@@ -12,24 +17,115 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
 
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+function asNonNegativeNumber(value: unknown, fallback = 0): number {
+  const n = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function normalizeSales(raw: unknown): BusinessSaleEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessSaleEntry[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const productName = asString(item.productName).trim();
+    const date = asString(item.date).trim();
+    if (!id || !productName || !date) continue;
+    out.push({
+      id,
+      productName,
+      sellPrice: asNonNegativeNumber(item.sellPrice),
+      costPrice: asNonNegativeNumber(item.costPrice),
+      date,
+      notes: asString(item.notes).trim() || undefined,
+      createdAt: asString(item.createdAt) || date,
+    });
+  }
+  return out;
+}
+
+function normalizePurchases(raw: unknown): BusinessPurchaseEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessPurchaseEntry[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const itemDescription = asString(item.itemDescription).trim();
+    const date = asString(item.date).trim();
+    if (!id || !itemDescription || !date) continue;
+    out.push({
+      id,
+      itemDescription,
+      costAmount: asNonNegativeNumber(item.costAmount),
+      date,
+      notes: asString(item.notes).trim() || undefined,
+      createdAt: asString(item.createdAt) || date,
+    });
+  }
+  return out;
+}
+
+function normalizeOwnerDraws(raw: unknown): BusinessOwnerDrawEntry[] {
+  if (!Array.isArray(raw)) return [];
+  const out: BusinessOwnerDrawEntry[] = [];
+  for (const item of raw) {
+    if (!isRecord(item)) continue;
+    const id = asString(item.id).trim();
+    const date = asString(item.date).trim();
+    if (!id || !date) continue;
+    out.push({
+      id,
+      amount: asNonNegativeNumber(item.amount),
+      date,
+      note: asString(item.note).trim() || undefined,
+      createdAt: asString(item.createdAt) || date,
+    });
+  }
+  return out;
+}
+
 function normalizeState(raw: unknown): BusinessWorkspaceState {
   const base = createDefaultBusinessWorkspaceState();
   if (!isRecord(raw)) return base;
 
   const profile = isRecord(raw.profile) ? raw.profile : {};
-  const records = Array.isArray(raw.records) ? raw.records : [];
-  const updatedAt = typeof raw.updatedAt === 'string' ? raw.updatedAt : base.updatedAt;
+  // Migrate v1 placeholder records (unknown[]) by ignoring them; v2 uses typed arrays.
+  const sales = normalizeSales(raw.sales);
+  const purchases = normalizePurchases(raw.purchases);
+  const ownerDraws = normalizeOwnerDraws(raw.ownerDraws);
+  const salaryPayments = Array.isArray(raw.salaryPayments)
+    ? raw.salaryPayments
+        .filter(isRecord)
+        .map((s) => ({
+          id: asString(s.id),
+          amount: asNonNegativeNumber(s.amount),
+          date: asString(s.date),
+          note: asString(s.note).trim() || undefined,
+          createdAt: asString(s.createdAt) || asString(s.date),
+        }))
+        .filter((s) => s.id && s.date)
+    : [];
 
   return {
-    version: 1,
+    version: 2,
     profile: {
-      businessName:
-        typeof profile.businessName === 'string' ? profile.businessName : base.profile.businessName,
-      industry: typeof profile.industry === 'string' ? profile.industry : base.profile.industry,
-      notes: typeof profile.notes === 'string' ? profile.notes : base.profile.notes,
+      businessName: asString(profile.businessName, base.profile.businessName),
+      industry: asString(profile.industry, base.profile.industry),
+      notes: asString(profile.notes, base.profile.notes),
+      openingCashBalance: asNonNegativeNumber(
+        profile.openingCashBalance,
+        base.profile.openingCashBalance,
+      ),
     },
-    records,
-    updatedAt,
+    sales,
+    purchases,
+    ownerDraws,
+    salaryPayments,
+    updatedAt: asString(raw.updatedAt, base.updatedAt),
   };
 }
 
@@ -64,7 +160,7 @@ export function clearLocalBusinessWorkspace(userId: string): void {
 
 /**
  * Loads business workspace. Primary source: Supabase user metadata key `business_workspace`.
- * Fallback: localStorage. This keeps Phase 1 functional without requiring a new table.
+ * Fallback: localStorage. This keeps Phase 2 functional without requiring a new table.
  */
 export async function loadBusinessWorkspace(userId: string): Promise<BusinessWorkspaceState> {
   const local = loadLocalBusinessWorkspace(userId);
@@ -80,19 +176,27 @@ export async function loadBusinessWorkspace(userId: string): Promise<BusinessWor
     }
 
     const cloud = normalizeState(data.user.user_metadata?.business_workspace);
-    // If cloud has never been set (default empty) but local has data, prefer local.
-    const cloudIsEmpty =
-      cloud.records.length === 0 &&
-      !cloud.profile.businessName &&
-      !cloud.profile.industry &&
-      !cloud.profile.notes;
+    // Prefer cloud when it has any business data; otherwise prefer local if local has data.
+    const cloudHasData =
+      cloud.sales.length > 0 ||
+      cloud.purchases.length > 0 ||
+      cloud.ownerDraws.length > 0 ||
+      cloud.salaryPayments.length > 0 ||
+      cloud.profile.openingCashBalance > 0 ||
+      !!cloud.profile.businessName ||
+      !!cloud.profile.industry ||
+      !!cloud.profile.notes;
     const localHasData =
-      local.records.length > 0 ||
+      local.sales.length > 0 ||
+      local.purchases.length > 0 ||
+      local.ownerDraws.length > 0 ||
+      local.salaryPayments.length > 0 ||
+      local.profile.openingCashBalance > 0 ||
       !!local.profile.businessName ||
       !!local.profile.industry ||
       !!local.profile.notes;
 
-    const resolved = cloudIsEmpty && localHasData ? local : cloud;
+    const resolved = cloudHasData ? cloud : localHasData ? local : cloud;
     saveLocalBusinessWorkspace(userId, resolved);
     return resolved;
   } catch {
